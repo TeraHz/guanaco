@@ -1040,6 +1040,7 @@ const SwipeableTaskItemComponent: React.FC<SwipeableTaskItemProps> = ({
     <Swipeable
       ref={swipeableRef}
       enabled={!readOnly && !isReordering && !isDragging}
+      failOffsetY={[-15, 15]}
       friction={2.5}
       leftThreshold={Math.round(115 * boxScale)}
       rightThreshold={Math.round(65 * boxScale)}

@@ -4,6 +4,7 @@ import {
   Text,
   TextInput,
   TouchableOpacity,
+  FlatList,
   StyleSheet,
   StatusBar,
   RefreshControl,
@@ -364,6 +365,10 @@ export const ProjectTasksScreen: React.FC<ProjectTasksScreenProps> = ({
   const [projectActionError, setProjectActionError] = useState<string | null>(null);
 
   const [refreshing, setRefreshing] = useState(false);
+  const refreshingRef = useRef(false);
+  const listScrollOffsetRef = useRef(0);
+  const flatListRef = useRef<FlatList<Task>>(null);
+  const draggableFlatListRef = useRef<any>(null);
 
   // Undo Delete safety state (tracks tempId -> serverId remap and cancels cleanly on logout/reset)
   const [pendingDeleteTaskRef, setPendingDeleteTaskRef] = useState<TrackedTaskRef | null>(null);
@@ -639,6 +644,7 @@ export const ProjectTasksScreen: React.FC<ProjectTasksScreenProps> = ({
 
   // Fetch tasks on mount & when active project changes (skipping duplicate fetch if setSelectedProjectId already started it)
   useEffect(() => {
+    listScrollOffsetRef.current = 0;
     setIsReordering(false);
     setProjectActionError(null);
     if (
@@ -679,23 +685,28 @@ export const ProjectTasksScreen: React.FC<ProjectTasksScreenProps> = ({
   }, [pendingOpenTaskId, tasks, isLoading, isSyncingAll, setPendingOpenTaskId]);
 
   const handleRefresh = async () => {
+    if (refreshingRef.current) return;
+    refreshingRef.current = true;
     setRefreshing(true);
-    if (isLocalMode && !client) {
-      const snap = useTaskStore.getState();
-      await syncAllTaskReminders(snap.tasks || []).catch(() => {});
-      await syncAppBadgeCount(snap.tasks || [], snap.appBadgeMode).catch(() => {});
+    try {
+      if (isLocalMode && !client) {
+        const snap = useTaskStore.getState();
+        await syncAllTaskReminders(snap.tasks || []).catch(() => {});
+        await syncAppBadgeCount(snap.tasks || [], snap.appBadgeMode).catch(() => {});
+        return;
+      }
+      await syncAll();
+      if (
+        selectedProjectId !== null &&
+        selectedProjectId < 0 &&
+        selectedProjectId !== MY_TASKS_PROJECT_ID
+      ) {
+        await fetchSavedFilterTasks?.(selectedProjectId);
+      }
+    } finally {
+      refreshingRef.current = false;
       setRefreshing(false);
-      return;
     }
-    await syncAll();
-    if (
-      selectedProjectId !== null &&
-      selectedProjectId < 0 &&
-      selectedProjectId !== MY_TASKS_PROJECT_ID
-    ) {
-      await fetchSavedFilterTasks?.(selectedProjectId);
-    }
-    setRefreshing(false);
   };
 
   const resolvedActivePositiveId = useMemo(() => {
@@ -826,6 +837,23 @@ export const ProjectTasksScreen: React.FC<ProjectTasksScreenProps> = ({
     activeProject.id <= 0;
   const isActiveProjectReadOnly = !isLocalMode && isProjectReadOnly(activeProject);
   const canReorderActiveProject = !isVirtualView && !isActiveProjectReadOnly;
+  const isActiveReorderMode = isReordering && canReorderActiveProject;
+
+  useEffect(() => {
+    const savedOffset = listScrollOffsetRef.current;
+    if (savedOffset <= 0) return;
+    if (isActiveReorderMode) {
+      draggableFlatListRef.current?.scrollToOffset?.({
+        offset: savedOffset,
+        animated: false,
+      });
+    } else {
+      flatListRef.current?.scrollToOffset?.({
+        offset: savedOffset,
+        animated: false,
+      });
+    }
+  }, [isActiveReorderMode]);
 
   const writableDoneTasks = useMemo(
     () => (isLocalMode ? doneTasks : doneTasks.filter((dt) => canWriteTask(dt, projects))),
@@ -1786,36 +1814,13 @@ export const ProjectTasksScreen: React.FC<ProjectTasksScreenProps> = ({
 
         {/* Tasks List */}
         <View style={styles.listContainer}>
-          <DraggableFlatList
-            data={visibleTasks}
-            keyExtractor={(item) => item.id.toString()}
-            containerStyle={styles.draggableContainer}
-            style={styles.taskList}
-            keyboardDismissMode="on-drag"
-            keyboardShouldPersistTaps="handled"
-            onDragBegin={() => {
-              safeHaptics.impact(Haptics.ImpactFeedbackStyle.Medium);
-            }}
-            onDragEnd={({ data }) => {
-              if (!canReorderActiveProject) return;
-              safeHaptics.notification(Haptics.NotificationFeedbackType.Success);
-              applySafeProjectReorder(
-                activeProject.id,
-                data.map((t) => t.id)
-              );
-              if (sortBy !== 'manual') {
-                handleSetSortBy('manual');
-              }
-            }}
-            refreshControl={
-              <RefreshControl
-                refreshing={refreshing}
-                onRefresh={handleRefresh}
-                tintColor={theme.colors.accent}
-              />
-            }
-            renderItem={({ item, getIndex, drag, isActive }: RenderItemParams<Task>) => {
-              const index = getIndex ? getIndex() : 0;
+          {(() => {
+            const renderTaskRow = (
+              item: Task,
+              index: number | undefined,
+              drag?: () => void,
+              isActive = false
+            ) => {
               const isAiGrouped = sortBy === 'aiSmart' || sortBy === 'department';
               const currentCategory = isAiGrouped
                 ? classifyTaskWithAI(item, activeProject?.title)
@@ -1827,6 +1832,54 @@ export const ProjectTasksScreen: React.FC<ProjectTasksScreenProps> = ({
               const showCategoryHeader = currentCategory && currentCategory !== prevCategory;
 
               const headerScale = (taskItemScale || 100) / 100;
+
+              const taskItemElement = (
+                <SwipeableTaskItem
+                  task={item}
+                  readOnly={!isLocalMode && !canWriteTask(item, projects)}
+                  scale={taskItemScale}
+                  textScale={taskItemTextScale}
+                  isLarge={largeTaskItems}
+                  labelDefinitions={storeLabels}
+                  onToggle={toggleTask}
+                  onMove={handleOpenMoveModal}
+                  onDelete={handleStageDeleteTask}
+                  onPress={handleOpenTaskDetails}
+                  onLongPress={() => {
+                    if (isActiveProjectReadOnly) return;
+                    safeHaptics.impact(Haptics.ImpactFeedbackStyle.Medium);
+                    if (isVirtualView) {
+                      showTemporaryNotice(t('tasks.openSpecificListToReorder'));
+                      return;
+                    }
+                    const hasPositions = visibleTasks.some(
+                      (t) => t.position !== undefined && t.position > 0
+                    );
+                    if (!hasPositions && visibleTasks.length > 0) {
+                      applySafeProjectReorder(
+                        activeProject.id,
+                        visibleTasks.map((t) => t.id)
+                      );
+                    }
+                    if (!isReordering) {
+                      setIsReordering(true);
+                    }
+                    if (sortBy !== 'manual') {
+                      handleSetSortBy('manual');
+                    }
+                    drag?.();
+                  }}
+                  drag={isActiveReorderMode ? drag : undefined}
+                  isDragging={isActive}
+                  isReordering={isActiveReorderMode}
+                  onMoveUp={() => handleMoveTaskPosition(item.id, 'up')}
+                  onMoveDown={() => handleMoveTaskPosition(item.id, 'down')}
+                  canMoveUp={index !== undefined && index > 0}
+                  canMoveDown={index !== undefined && index < visibleTasks.length - 1}
+                  onSelectLabel={handleSelectLabelFilter}
+                  onEditLabels={handleOpenEditLabels}
+                />
+              );
 
               return (
                 <View>
@@ -1858,58 +1911,19 @@ export const ProjectTasksScreen: React.FC<ProjectTasksScreenProps> = ({
                       </Text>
                     </View>
                   ) : null}
-                  <ScaleDecorator activeScale={1.03}>
-                    <SwipeableTaskItem
-                      task={item}
-                      readOnly={!isLocalMode && !canWriteTask(item, projects)}
-                      scale={taskItemScale}
-                      textScale={taskItemTextScale}
-                      isLarge={largeTaskItems}
-                      labelDefinitions={storeLabels}
-                      onToggle={toggleTask}
-                      onMove={handleOpenMoveModal}
-                      onDelete={handleStageDeleteTask}
-                      onPress={handleOpenTaskDetails}
-                      onLongPress={() => {
-                        if (isActiveProjectReadOnly) return;
-                        safeHaptics.impact(Haptics.ImpactFeedbackStyle.Medium);
-                        if (isVirtualView) {
-                          showTemporaryNotice(t('tasks.openSpecificListToReorder'));
-                          return;
-                        }
-                        const hasPositions = visibleTasks.some(
-                          (t) => t.position !== undefined && t.position > 0
-                        );
-                        if (!hasPositions && visibleTasks.length > 0) {
-                          applySafeProjectReorder(
-                            activeProject.id,
-                            visibleTasks.map((t) => t.id)
-                          );
-                        }
-                        setIsReordering(true);
-                        if (sortBy !== 'manual') {
-                          handleSetSortBy('manual');
-                        }
-                        drag();
-                      }}
-                      drag={canReorderActiveProject ? drag : undefined}
-                      isDragging={isActive}
-                      isReordering={isReordering && canReorderActiveProject}
-                      onMoveUp={() => handleMoveTaskPosition(item.id, 'up')}
-                      onMoveDown={() => handleMoveTaskPosition(item.id, 'down')}
-                      canMoveUp={index !== undefined && index > 0}
-                      canMoveDown={index !== undefined && index < visibleTasks.length - 1}
-                      onSelectLabel={handleSelectLabelFilter}
-                      onEditLabels={handleOpenEditLabels}
-                    />
-                  </ScaleDecorator>
+                  {isActiveReorderMode ? (
+                    <ScaleDecorator activeScale={1.03}>{taskItemElement}</ScaleDecorator>
+                  ) : (
+                    taskItemElement
+                  )}
                 </View>
               );
-            }}
-            contentContainerStyle={
-              visibleTasks.length === 0 ? styles.emptyContainer : styles.listContent
-            }
-            ListEmptyComponent={
+            };
+
+            const listContentStyle =
+              visibleTasks.length === 0 ? styles.emptyContainer : styles.listContent;
+
+            const emptyListElement = (
               <View style={styles.emptyView}>
                 <Text style={[styles.emptyTitle, { color: theme.colors.textSecondary }]}>
                   {selectedLabel
@@ -1919,8 +1933,80 @@ export const ProjectTasksScreen: React.FC<ProjectTasksScreenProps> = ({
                     : t('tasks.emptyOpen')}
                 </Text>
               </View>
+            );
+
+            if (isActiveReorderMode) {
+              return (
+                <DraggableFlatList
+                  ref={draggableFlatListRef}
+                  data={visibleTasks}
+                  keyExtractor={(item) => item.id.toString()}
+                  containerStyle={styles.draggableContainer}
+                  style={styles.taskList}
+                  activationDistance={8}
+                  keyboardDismissMode="on-drag"
+                  keyboardShouldPersistTaps="handled"
+                  onScrollOffsetChange={(offset) => {
+                    listScrollOffsetRef.current = offset;
+                  }}
+                  onDragBegin={() => {
+                    safeHaptics.impact(Haptics.ImpactFeedbackStyle.Medium);
+                  }}
+                  onDragEnd={({ data }) => {
+                    if (!canReorderActiveProject) return;
+                    safeHaptics.notification(Haptics.NotificationFeedbackType.Success);
+                    applySafeProjectReorder(
+                      activeProject.id,
+                      data.map((t) => t.id)
+                    );
+                    if (sortBy !== 'manual') {
+                      handleSetSortBy('manual');
+                    }
+                  }}
+                  renderItem={({ item, getIndex, drag, isActive }: RenderItemParams<Task>) =>
+                    renderTaskRow(item, getIndex ? getIndex() : 0, drag, isActive)
+                  }
+                  contentContainerStyle={listContentStyle}
+                  ListEmptyComponent={emptyListElement}
+                />
+              );
             }
-          />
+
+            return (
+              <View
+                testID="draggable-flatlist-outer-container"
+                style={styles.draggableContainer}
+              >
+                <FlatList
+                  ref={flatListRef}
+                  testID="tasks-flatlist"
+                  data={visibleTasks}
+                  keyExtractor={(item) => item.id.toString()}
+                  style={styles.taskList}
+                  nestedScrollEnabled={false}
+                  keyboardDismissMode="on-drag"
+                  keyboardShouldPersistTaps="handled"
+                  scrollEventThrottle={16}
+                  onScroll={(e) => {
+                    listScrollOffsetRef.current = e.nativeEvent.contentOffset.y;
+                  }}
+                  refreshControl={
+                    <RefreshControl
+                      testID="task-list-refresh-control"
+                      refreshing={refreshing}
+                      onRefresh={handleRefresh}
+                      tintColor={theme.colors.accent}
+                      colors={[theme.colors.accent]}
+                      progressBackgroundColor={theme.colors.card}
+                    />
+                  }
+                  renderItem={({ item, index }) => renderTaskRow(item, index)}
+                  contentContainerStyle={listContentStyle}
+                  ListEmptyComponent={emptyListElement}
+                />
+              </View>
+            );
+          })()}
         </View>
 
         {/* Duplicated Task Quick-Open Toast Banner */}

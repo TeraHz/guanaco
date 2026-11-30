@@ -284,6 +284,7 @@ describe('SwipeableTaskItem', () => {
 
     const swipeableInstance = UNSAFE_getByType(Swipeable);
     expect(swipeableInstance.props.friction).toBeGreaterThanOrEqual(2);
+    expect(swipeableInstance.props.failOffsetY).toEqual([-15, 15]);
     expect(swipeableInstance.props.leftThreshold).toBeGreaterThanOrEqual(100);
     expect(swipeableInstance.props.rightThreshold).toBeGreaterThanOrEqual(50);
     expect(swipeableInstance.props.onSwipeableWillOpen).toBeUndefined();

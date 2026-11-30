@@ -1176,4 +1176,72 @@ describe('ProjectTasksScreen', () => {
     fireEvent.press(getByTestId('sync-failure-recover-fail-orig-readonly'));
     expect(recoverMock).toHaveBeenNthCalledWith(2, 'fail-orig-readonly', 1);
   });
+
+  it('uses native FlatList with nestedScrollEnabled=false for pull-to-refresh in normal list view, resets refreshing on error, and only mounts DraggableFlatList in reorder mode', async () => {
+    let resolveSync!: () => void;
+    const syncSpy = jest.fn(
+      () =>
+        new Promise<void>((res) => {
+          resolveSync = res;
+        })
+    );
+
+    useTaskStore.setState({
+      selectedProjectId: 1,
+      isLocalMode: false,
+      client: {} as any,
+      syncAll: syncSpy,
+      projects: [{ id: 1, title: 'Inbox', hex_color: '#3498db' }],
+      tasks: [
+        { id: 101, title: 'First Task', done: false, priority: 1, project_id: 1, position: 1000 },
+        { id: 102, title: 'Second Task', done: false, priority: 1, project_id: 1, position: 2000 },
+      ],
+    });
+
+    const { getByTestId, queryByTestId } = render(
+      <ProjectTasksScreen onOpenDrawer={jest.fn()} />
+    );
+
+    // Normal list view mounts native FlatList (not DraggableFlatList) with nestedScrollEnabled=false
+    const flatList = getByTestId('tasks-flatlist');
+    expect(flatList.props.nestedScrollEnabled).toBe(false);
+    expect(flatList.props.refreshControl).toBeTruthy();
+    expect(flatList.props.refreshControl.props.refreshing).toBe(false);
+
+    // First pull-down triggers syncAll immediately and sets refreshing=true; overlapping pull is ignored
+    let refreshPromise!: Promise<void>;
+    await act(async () => {
+      refreshPromise = flatList.props.refreshControl.props.onRefresh();
+    });
+    expect(syncSpy).toHaveBeenCalledTimes(1);
+    expect(getByTestId('tasks-flatlist').props.refreshControl.props.refreshing).toBe(true);
+
+    await act(async () => {
+      await getByTestId('tasks-flatlist').props.refreshControl.props.onRefresh();
+    });
+    expect(syncSpy).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveSync();
+      await refreshPromise;
+    });
+    expect(getByTestId('tasks-flatlist').props.refreshControl.props.refreshing).toBe(false);
+
+    // If syncAll rejects unexpectedly, refreshing still resets cleanly to false
+    syncSpy.mockImplementationOnce(() => Promise.reject(new Error('Network down')));
+    await act(async () => {
+      await expect(
+        getByTestId('tasks-flatlist').props.refreshControl.props.onRefresh()
+      ).rejects.toThrow('Network down');
+    });
+    expect(getByTestId('tasks-flatlist').props.refreshControl.props.refreshing).toBe(false);
+
+    // Entering reorder mode switches away from normal FlatList to DraggableFlatList, and Done restores FlatList
+    fireEvent(getByTestId('task-item-101'), 'longPress');
+    expect(queryByTestId('tasks-flatlist')).toBeNull();
+    expect(getByTestId('drag-handle-101')).toBeTruthy();
+
+    fireEvent.press(getByTestId('reorder-done-btn'));
+    expect(getByTestId('tasks-flatlist')).toBeTruthy();
+  });
 });

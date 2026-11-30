@@ -2,7 +2,7 @@
   "expo": {
     "name": "Guanaco",
     "slug": "guanaco",
-    "version": "1.6.2",
+    "version": "1.6.3",
     "orientation": "default",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
@@ -20,7 +20,7 @@
     },
     "android": {
       "package": "com.geodar.guanaco",
-      "versionCode": 10602,
+      "versionCode": 10603,
       "allowBackup": false,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
