@@ -9,37 +9,29 @@ Guanaco: Vikunja Tasks & Lists
 
 ## 2. Short Description (Max 80 characters)
 ```
-Private offline to-do lists, grocery sorting & reminders — local or Vikunja.
+Private, open-source to-do and task manager. Works offline or with Vikunja.
 ```
-*(Length: 76 characters)*
+*(Length: 75 characters)*
 
 ---
 
 ## 3. Full Description (Max 4,000 characters)
 
 ```markdown
-Guanaco is a fast, private, open-source to-do list, grocery list, and task manager for phones and tablets. Use it 100% standalone on your device with no server or account required, or connect anytime to your self-hosted or cloud Vikunja server.
+Guanaco is a private, open-source to-do list and task manager for Android phones and tablets, with optional sync to a self-hosted or cloud Vikunja server.
 
-Organize everyday errands, shopping lists, trip packing checklists, and home projects with subtasks, local reminders, and automatic supermarket aisle sorting — with zero ads, trackers, or third-party cloud intermediaries.
+Use it completely offline on your device with no account required, or connect a Vikunja server whenever you want to sync across devices. No ads, no tracking, and no third-party servers in the middle.
 
-Use Standalone or Sync Later:
-Start immediately on your device, export or import portable JSON backups anytime, and optionally connect a Vikunja server later to upload your local lists and tasks seamlessly.
+Core features:
+• Offline-first: Works standalone on your device (with JSON backup and restore) or synced with Vikunja.
+• Lists, subtasks & filters: Nested lists, subtasks, labels, priorities, and Vikunja Saved Filters.
+• Quick entry & search: Add tasks with inline shortcuts (#labels, +lists, !priority, due dates, repeats) and search across all lists.
+• Local reminders: On-device notifications with Mark Complete and Snooze actions.
+• Grocery sorting: Automatic supermarket aisle grouping for shopping lists.
+• Tablet & self-hosting friendly: Split-screen tablet layout, Light/Dark/OLED themes, biometric lock, and custom home-server HTTPS certificate support.
 
-Features:
-• Standalone & Offline Sync: Use 100% locally on your device, or connect a Vikunja server with full offline caching that syncs automatically once back online.
-• Smart Grocery & List Grouping: Automatically sort shopping lists by supermarket aisle (Produce, Dairy, Bakery, Meat) or group travel and home projects right on your device.
-• Subtasks & Saved Filters: Break home projects into subtasks with progress counts, duplicate task templates, and open your Vikunja Saved Filters from the sidebar.
-• Quick One-Line Entry: Add tasks with inline shortcuts for #labels, +lists, !priority, @assignees, due dates, and repeating schedules.
-• Fast Cross-List Search: Search titles, formatted notes, checklists, labels, and assignees across one list or all lists at once.
-• Flexible Schedules & Reminders: Postpone dates in one tap (+1d, +3d, +1w), set custom repeat intervals, and complete or snooze tasks directly from local notifications.
-• Comfortable on Any Screen: Choose Light, Dark, or pure black OLED mode, adjust card size and text size separately, and use split-screen view on tablets and foldables.
-• Multilingual: Full interface, natural-language quick-add, and smart grocery aisle grouping in English, Bulgarian (Български), and Spanish (Español).
-• Built for Self-Hosting: Supports password + 2FA login, API tokens, custom home-server certificates on Android, and fingerprint / Face ID lock.
-
-Open Source:
-Free and open-source software licensed under the GNU General Public License v3.0.
-Website: https://terahz.github.io/guanaco/
-Source code: https://github.com/TeraHz/guanaco
+Open source (GPL-3.0):
+https://github.com/TeraHz/guanaco
 ```
 
 ---

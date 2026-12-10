@@ -9,7 +9,7 @@ Guanaco: Tareas de Vikunja
 
 ## 2. Short Description (Max 80 characters)
 ```
-Tareas, compras y recordatorios privados offline — en tu móvil o con Vikunja.
+Gestor privado y de código abierto de tareas. Funciona offline o con Vikunja.
 ```
 
 ---
@@ -17,26 +17,18 @@ Tareas, compras y recordatorios privados offline — en tu móvil o con Vikunja.
 ## 3. Full Description (Max 4,000 characters)
 
 ```markdown
-Guanaco es un gestor rápido, privado y de código abierto de tareas, listas de pendientes y listas de la compra para móvil y tablet. Úsalo de forma 100% independiente en tu dispositivo sin servidor ni cuenta, o conéctalo cuando quieras a tu servidor Vikunja propio o en la nube.
+Guanaco es un gestor privado y de código abierto de tareas y listas para teléfonos y tablets Android, con sincronización opcional con un servidor Vikunja propio o en la nube.
 
-Organiza tus recados diarios, listas de compras, equipaje de viaje y proyectos del hogar con subtareas, recordatorios locales y clasificación automática por pasillos del supermercado — sin anuncios y sin rastreadores.
+Úsalo totalmente sin conexión en tu dispositivo sin necesidad de cuenta, o conecta un servidor Vikunja cuando quieras sincronizar entre dispositivos. Sin anuncios, sin rastreo y sin servidores intermedios.
 
-Uso local o sincronizado:
-Empieza al instante en tu dispositivo, exporta o importa copias de seguridad JSON en cualquier momento y conecta un servidor Vikunja más adelante para subir tus listas y tareas locales sin complicaciones.
+Funciones principales:
+• Sin conexión primero: Funciona de forma local (con copias de seguridad JSON) o sincronizado con Vikunja.
+• Listas, subtareas y filtros: Listas anidadas, subtareas, etiquetas, prioridades y filtros guardados de Vikunja.
+• Entrada rápida y búsqueda: Añade tareas con atajos (#etiquetas, +listas, !prioridad, fechas, repeticiones) y busca en todas las listas.
+• Recordatorios locales: Notificaciones en el dispositivo con opciones para completar o posponer.
+• Lista de la compra: Agrupación automática por pasillos del supermercado.
+• Pensado para tablets y autoalojamiento: Vista dividida en tablets, temas Claro/Oscuro/OLED, bloqueo biométrico y soporte para certificados HTTPS propios.
 
-Características principales:
-• Modo local y sincronización sin conexión: Úsalo 100% en tu dispositivo o conectado a Vikunja con caché sin conexión que se sincroniza automáticamente al volver a tener red.
-• Agrupación inteligente de compras y listas: Ordena automáticamente la lista de la compra por pasillos del supermercado (Frutas y verduras, Lácteos, Panadería, Carnes) o agrupa listas de viaje y proyectos del hogar en tu propio dispositivo.
-• Subtareas y filtros guardados: Divide proyectos en subtareas con indicadores de progreso, duplica plantillas y abre tus filtros guardados de Vikunja desde el menú lateral.
-• Entrada rápida en una línea: Añade tareas con atajos naturales en español, búlgaro e inglés para #etiquetas, +listas, !prioridad, @asignados, fechas ("mañana a las 18:30", "en 3 días") y repeticiones ("cada 2 semanas").
-• Búsqueda rápida entre listas: Busca en títulos, notas con formato, listas de verificación, etiquetas y asignados en una lista o en todas a la vez.
-• Fechas y recordatorios flexibles: Pospón fechas con un toque (+1d, +3d, +1sem), configura intervalos personalizados y completa o pospón tareas directamente desde las notificaciones locales.
-• Cómoda en cualquier pantalla: Elige modo Claro, Oscuro u OLED negro puro, ajusta el tamaño de tarjetas y texto por separado y usa vista dividida en tablets y plegables.
-• Pensada para autoalojamiento: Compatible con contraseña + 2FA, tokens API, certificados propios en Android y bloqueo biométrico con huella o Face ID.
-• Interfaz completa en español, búlgaro e inglés.
-
-Código abierto:
-Software libre bajo licencia GNU General Public License v3.0.
-Sitio web: https://terahz.github.io/guanaco/
-Código fuente: https://github.com/TeraHz/guanaco
+Código abierto (GPL-3.0):
+https://github.com/TeraHz/guanaco
 ```
