@@ -15,6 +15,12 @@
 </p>
 
 <p align="center">
+  <a href="https://play.google.com/store/apps/details?id=com.geodar.guanaco"><img src="https://play.google.com/intl/en_us/badges/static/images/badges/en_badge_web_generic.png" height="58" alt="Get it on Google Play" /></a>
+</p>
+
+<p align="center">
+  <a href="https://play.google.com/store/apps/details?id=com.geodar.guanaco"><strong>Google Play</strong></a> •
+  <a href="https://github.com/TeraHz/guanaco/releases">Direct APK</a> •
   <a href="https://terahz.github.io/guanaco/">Website</a> •
   <a href="#screenshots">Screenshots</a> •
   <a href="#features">Features</a> •
