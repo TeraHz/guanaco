@@ -1,0 +1,21 @@
+<resources>
+  <string name="widget_checklist_label">Списък със задачи</string>
+  <string name="widget_checklist_desc">Отмятайте и добавяйте задачи от началния екран</string>
+  <string name="widget_quick_add_label">Бързо добавяне</string>
+  <string name="widget_quick_add_desc">Бърз бутон за нова задача в Guanaco</string>
+  <string name="widget_today_overdue">За днес и просрочени</string>
+  <string name="widget_active_list">Текущ списък</string>
+  <string name="widget_all_tasks">Всички отворени задачи</string>
+  <string name="widget_my_open_tasks">Моите задачи</string>
+  <string name="widget_add_task_hint">Добави задача…</string>
+  <string name="widget_new_task_a11y">Добави задача</string>
+  <string name="widget_complete_task_a11y">Отбележи като завършена</string>
+  <string name="widget_empty_tasks">Няма отворени задачи</string>
+  <string name="widget_empty_today">Няма задачи за днес</string>
+  <string name="widget_open_to_load">Докоснете за отваряне на Guanaco</string>
+  <string name="widget_overdue_prefix">Просрочена</string>
+  <string name="widget_config_title">Изберете списък за джаджата</string>
+  <string name="widget_config_smart_header">ИЗГЛЕДИ</string>
+  <string name="widget_config_lists_header">СПИСЪЦИ</string>
+  <string name="widget_cancel">Отказ</string>
+</resources>

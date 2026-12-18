@@ -1029,7 +1029,16 @@ export class SyncQueue {
                 result = null;
                 break;
               }
-              if (patch && typeof this.client.getTask === 'function') {
+              const isV2Client =
+                typeof (this.client as any).getApiVersion === 'function' &&
+                (this.client as any).getApiVersion() === 'v2';
+              if (isV2Client && patch && typeof this.client.patchTask === 'function') {
+                result = await this.client.patchTask(
+                  taskId,
+                  sanitizeTaskSnapshot(patch),
+                  sanitizeTaskSnapshot(data)
+                );
+              } else if (patch && typeof this.client.getTask === 'function') {
                 const remoteTask = await this.client.getTask(taskId);
                 const validRemote = isValidRemoteTask(remoteTask) ? remoteTask : undefined;
                 const sliceSource = validRemote || data;
@@ -1060,7 +1069,16 @@ export class SyncQueue {
                     done,
                     ...(data?.done_at !== undefined ? { done_at: data.done_at } : {}),
                   };
-              if (typeof this.client.getTask === 'function') {
+              const isV2Client =
+                typeof (this.client as any).getApiVersion === 'function' &&
+                (this.client as any).getApiVersion() === 'v2';
+              if (isV2Client && typeof this.client.patchTask === 'function') {
+                result = await this.client.patchTask(
+                  taskId,
+                  sanitizeTaskSnapshot(effectivePatch),
+                  sanitizeTaskSnapshot(data)
+                );
+              } else if (typeof this.client.getTask === 'function') {
                 const remoteTask = await this.client.getTask(taskId);
                 const validRemote = isValidRemoteTask(remoteTask) ? remoteTask : undefined;
                 const sliceSource = validRemote || data;
@@ -1093,7 +1111,16 @@ export class SyncQueue {
               const effectivePatch: UpdateTaskInput = patch
                 ? { ...patch, project_id: targetProjectId }
                 : { project_id: targetProjectId };
-              if (typeof this.client.getTask === 'function') {
+              const isV2Client =
+                typeof (this.client as any).getApiVersion === 'function' &&
+                (this.client as any).getApiVersion() === 'v2';
+              if (isV2Client && typeof this.client.patchTask === 'function') {
+                result = await this.client.patchTask(
+                  taskId,
+                  sanitizeTaskSnapshot(effectivePatch),
+                  sanitizeTaskSnapshot(data)
+                );
+              } else if (typeof this.client.getTask === 'function') {
                 const remoteTask = await this.client.getTask(taskId);
                 const validRemote = isValidRemoteTask(remoteTask) ? remoteTask : undefined;
                 const sliceSource = validRemote || data;
@@ -1177,7 +1204,15 @@ export class SyncQueue {
                   result = await this.client.deleteTask(taskId);
                 } catch (delErr: any) {
                   const delStatus = delErr?.status ?? delErr?.response?.status;
-                  if (delStatus === 404) {
+                  const delCode = delErr?.code ?? delErr?.data?.code;
+                  // 404 (4002 missing, 4040 already in Vikunja 2.8/2.9 trash, 3001/3018 project missing/trashed)
+                  if (
+                    delStatus === 404 ||
+                    delCode === 4002 ||
+                    delCode === 4040 ||
+                    delCode === 3001 ||
+                    delCode === 3018
+                  ) {
                     result = { message: 'Task already deleted' };
                   } else {
                     throw delErr;

@@ -24,6 +24,54 @@
       </intent-filter>
     </activity>
 
+    <!-- Guanaco Home-Screen Widgets (Configurable Tasks Checklist + Compact Quick-Add Pill) -->
+    <activity
+      android:name=".widget.GuanacoWidgetConfigureActivity"
+      android:exported="true"
+      android:excludeFromRecents="true"
+      android:theme="@style/AppTheme">
+      <intent-filter>
+        <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE"/>
+      </intent-filter>
+    </activity>
+
+    <activity
+      android:name=".widget.WidgetActionActivity"
+      android:exported="false"
+      android:excludeFromRecents="true"
+      android:noHistory="true"
+      android:taskAffinity=""
+      android:theme="@android:style/Theme.NoDisplay"/>
+
+    <receiver
+      android:name=".widget.GuanacoChecklistWidgetProvider"
+      android:exported="true"
+      android:label="@string/widget_checklist_label">
+      <intent-filter>
+        <action android:name="android.appwidget.action.APPWIDGET_UPDATE"/>
+      </intent-filter>
+      <meta-data
+        android:name="android.appwidget.provider"
+        android:resource="@xml/guanaco_checklist_widget_info"/>
+    </receiver>
+
+    <service
+      android:name=".widget.GuanacoChecklistWidgetService"
+      android:exported="false"
+      android:permission="android.permission.BIND_REMOTEVIEWS"/>
+
+    <receiver
+      android:name=".widget.GuanacoQuickAddWidgetProvider"
+      android:exported="true"
+      android:label="@string/widget_quick_add_label">
+      <intent-filter>
+        <action android:name="android.appwidget.action.APPWIDGET_UPDATE"/>
+      </intent-filter>
+      <meta-data
+        android:name="android.appwidget.provider"
+        android:resource="@xml/guanaco_quick_add_widget_info"/>
+    </receiver>
+
     <!-- Strip dormant Firebase Cloud Messaging & Google DataTransport components transitively pulled by expo-notifications (local-only notifications remain intact via NotificationsService) -->
     <service android:name="expo.modules.notifications.service.ExpoFirebaseMessagingService" tools:node="remove"/>
     <service android:name="com.google.firebase.messaging.FirebaseMessagingService" tools:node="remove"/>

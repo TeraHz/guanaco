@@ -1,0 +1,13 @@
+<resources>
+  <color name="widget_card_bg">#1C1C1E</color>
+  <color name="widget_card_border">#3F3F46</color>
+  <color name="widget_header_divider">#2C2C2E</color>
+  <color name="widget_text_primary">#FFFFFF</color>
+  <color name="widget_text_secondary">#A1A1AA</color>
+  <color name="widget_accent">#0A84FF</color>
+  <color name="widget_accent_surface">#260A84FF</color>
+  <color name="widget_danger">#FF453A</color>
+  <color name="widget_warning">#FF9F0A</color>
+  <color name="widget_checkbox_stroke">#A1A1AA</color>
+  <color name="widget_config_bg">#000000</color>
+</resources>

@@ -32,6 +32,73 @@ const DEFAULT_AAB_PATH = fs.existsSync(ROOT_AAB_PATH)
   ? ROOT_AAB_PATH
   : path.resolve(__dirname, '../android/app/build/outputs/bundle/release/app-release.aab');
 
+const AGENT_VAULT_KEYCHAIN = path.join(os.homedir(), 'Library', 'Keychains', 'agent-vault.keychain-db');
+const PLAY_SA_VAULT_ITEM = 'Google Play Service Account (guanaco-developer)';
+
+function loadPlayAuthOptions() {
+  if (process.env.PLAY_SERVICE_ACCOUNT_PATH && fs.existsSync(SERVICE_ACCOUNT_PATH)) {
+    return { keyFile: SERVICE_ACCOUNT_PATH };
+  }
+  if (process.platform === 'darwin' && fs.existsSync(AGENT_VAULT_KEYCHAIN) && !process.env.PLAY_SERVICE_ACCOUNT_PATH) {
+    const toolEnv = {
+      ...process.env,
+      PATH: `/opt/homebrew/bin:/usr/local/bin:${process.env.PATH || '/usr/bin:/bin'}`,
+    };
+    const unlocked = execFileSync(
+      'swift',
+      [
+        '-e',
+        'import Foundation; import Security; var kc: SecKeychain?; let p = ("~/Library/Keychains/agent-vault.keychain-db" as NSString).expandingTildeInPath; if SecKeychainOpen(p, &kc) == errSecSuccess, let kc = kc { var s: SecKeychainStatus = 0; if SecKeychainGetStatus(kc, &s) == errSecSuccess && (s & SecKeychainStatus(kSecUnlockStateStatus)) != 0 { print("true") } }',
+      ],
+      { encoding: 'utf8', env: toolEnv, stdio: ['ignore', 'pipe', 'ignore'] }
+    ).trim();
+    if (unlocked !== 'true') {
+      throw new Error(
+        '~/Library/Keychains/agent-vault.keychain-db is locked. Unlock it first with: security unlock-keychain ~/Library/Keychains/agent-vault.keychain-db'
+      );
+    }
+    let session = '';
+    try {
+      const bwPass = execFileSync(
+        'security',
+        ['find-generic-password', '-s', 'bw_master_password', '-a', 'dev@geodar.com', '-w', AGENT_VAULT_KEYCHAIN],
+        { encoding: 'utf8', env: toolEnv, stdio: ['ignore', 'pipe', 'ignore'] }
+      ).trim();
+      if (bwPass) {
+        session = execFileSync('bw', ['unlock', '--passwordenv', 'BW_PASS', '--raw'], {
+          encoding: 'utf8',
+          env: { ...toolEnv, BW_PASS: bwPass },
+          stdio: ['ignore', 'pipe', 'ignore'],
+        }).trim();
+        const item = JSON.parse(
+          execFileSync('bw', ['get', 'item', PLAY_SA_VAULT_ITEM, '--session', session], {
+            encoding: 'utf8',
+            env: toolEnv,
+            stdio: ['ignore', 'pipe', 'ignore'],
+          })
+        );
+        const field = (item.fields || []).find((f) => f.name === 'PLAY_SERVICE_ACCOUNT_BASE64');
+        if (field?.value) {
+          const raw = field.value.trim();
+          const jsonStr = raw.startsWith('{') ? raw : Buffer.from(raw, 'base64').toString('utf8');
+          return { credentials: JSON.parse(jsonStr) };
+        }
+      }
+    } catch (_) {
+      // Fallback to file if Vaultwarden item unavailable
+    } finally {
+      session = '';
+      try {
+        execFileSync('bw', ['lock'], { env: toolEnv, stdio: ['ignore', 'ignore', 'ignore'] });
+      } catch (_) {}
+    }
+  }
+  if (fs.existsSync(SERVICE_ACCOUNT_PATH)) {
+    return { keyFile: SERVICE_ACCOUNT_PATH };
+  }
+  return null;
+}
+
 const VALID_TRACKS = new Set(['internal', 'alpha', 'beta', 'production']);
 
 // Parse CLI args strictly
@@ -148,15 +215,11 @@ async function main() {
 
   await verifyCleanGitAndGreenCi();
 
-  // 1. Verify service account key
-  if (!fs.existsSync(SERVICE_ACCOUNT_PATH)) {
-    console.error('\n❌ Error: Google Play Service Account key not found at:');
+  // 1. Verify service account key (Vaultwarden via agent-vault.keychain-db auth or file fallback)
+  const playAuthOptions = loadPlayAuthOptions();
+  if (!playAuthOptions) {
+    console.error('\n❌ Error: Google Play Service Account credentials not found in Vaultwarden or at:');
     console.error(`   ${SERVICE_ACCOUNT_PATH}\n`);
-    console.error('To set up API access:');
-    console.error('1. Go to Google Play Console -> Settings -> API access');
-    console.error('2. Create/link a Service Account and download the JSON private key');
-    console.error('3. Save it to your project root as "play-service-account.json" (or set PLAY_SERVICE_ACCOUNT_PATH)');
-    console.error('4. Grant the Service Account "Release manager" permissions for Guanaco\n');
     process.exit(1);
   }
 
@@ -182,7 +245,7 @@ async function main() {
   // 4. Authenticate with Google Play API
   console.log('\n🔑 Authenticating with Google Play API...');
   const auth = new GoogleAuth({
-    keyFile: SERVICE_ACCOUNT_PATH,
+    ...playAuthOptions,
     scopes: ['https://www.googleapis.com/auth/androidpublisher'],
   });
 

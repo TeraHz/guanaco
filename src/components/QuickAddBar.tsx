@@ -42,6 +42,7 @@ interface QuickAddBarProps {
   onReenableTask?: (taskId: number) => void;
   placeholder?: string;
   onDetailedAdd?: () => void;
+  focusTrigger?: number;
 }
 
 function getPriorityControlMeta(
@@ -85,6 +86,7 @@ export const QuickAddBar: React.FC<QuickAddBarProps> = ({
   onReenableTask,
   placeholder,
   onDetailedAdd,
+  focusTrigger = 0,
 }) => {
   const theme = useAppTheme();
   const { t, locale } = useTranslation();
@@ -113,6 +115,12 @@ export const QuickAddBar: React.FC<QuickAddBarProps> = ({
       inputRef.current?.focus();
     }, 10);
   };
+
+  useEffect(() => {
+    if (focusTrigger > 0 && !disabled) {
+      focusInputSoon();
+    }
+  }, [focusTrigger, disabled]);
 
   // Memoized Live Quick Add Magic Parsing
   const parsed: ParsedTaskInput & { repeatMode?: RepeatMode } = useMemo(() => {

@@ -623,6 +623,18 @@ export const en = {
   'category.invitations': '✉️ Invitations & Guests',
   'category.decor': '🎉 Decor & Venue',
   'category.activities': '🎵 Activities & Coordination',
+
+  // Home-Screen Widgets
+  'widget.todayOverdue': 'Today & Overdue',
+  'widget.activeList': 'Active List',
+  'widget.allTasks': 'All Open Tasks',
+  'widget.myOpenTasks': 'My Open Tasks',
+  'widget.addTaskHint': 'Add task…',
+  'widget.emptyTasks': 'No open tasks',
+  'widget.emptyToday': 'Nothing due today',
+  'widget.openToLoad': 'Tap to open Guanaco',
+  'widget.overduePrefix': 'Overdue',
+  'widget.configTitle': 'Choose List for Widget',
 } as const;
 
 export type TranslationKey = keyof typeof en;

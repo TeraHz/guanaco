@@ -1,0 +1,21 @@
+<resources>
+  <string name="widget_checklist_label">Lista de tareas</string>
+  <string name="widget_checklist_desc">Completa o añade tareas desde tu pantalla de inicio</string>
+  <string name="widget_quick_add_label">Añadir tarea rápido</string>
+  <string name="widget_quick_add_desc">Acceso directo para crear una tarea en Guanaco</string>
+  <string name="widget_today_overdue">Hoy y vencidas</string>
+  <string name="widget_active_list">Lista activa</string>
+  <string name="widget_all_tasks">Todas las tareas abiertas</string>
+  <string name="widget_my_open_tasks">Mis tareas abiertas</string>
+  <string name="widget_add_task_hint">Añadir tarea…</string>
+  <string name="widget_new_task_a11y">Añadir tarea</string>
+  <string name="widget_complete_task_a11y">Marcar tarea como completada</string>
+  <string name="widget_empty_tasks">No hay tareas pendientes</string>
+  <string name="widget_empty_today">Nada pendiente para hoy</string>
+  <string name="widget_open_to_load">Toca para abrir Guanaco</string>
+  <string name="widget_overdue_prefix">Vencida</string>
+  <string name="widget_config_title">Elegir lista para el widget</string>
+  <string name="widget_config_smart_header">VISTAS</string>
+  <string name="widget_config_lists_header">LISTAS</string>
+  <string name="widget_cancel">Cancelar</string>
+</resources>

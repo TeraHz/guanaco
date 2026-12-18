@@ -1,6 +1,7 @@
 package com.geodar.guanaco
 
 import android.content.Context
+import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import android.view.View
@@ -15,6 +16,9 @@ import com.facebook.react.defaults.DefaultNewArchitectureEntryPoint.fabricEnable
 import com.facebook.react.defaults.DefaultReactActivityDelegate
 
 import expo.modules.ReactActivityDelegateWrapper
+import com.geodar.guanaco.widget.GuanacoWidgetsModule
+import com.geodar.guanaco.widget.WidgetRepository
+import com.geodar.guanaco.widget.WidgetUpdater
 
 class MainActivity : ReactActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
@@ -23,6 +27,7 @@ class MainActivity : ReactActivity() {
     // This is required for expo-splash-screen.
     setTheme(R.style.AppTheme);
     super.onCreate(null)
+    captureWidgetIntent(intent)
 
     val appLockEnabled = getSharedPreferences("guanaco_security", Context.MODE_PRIVATE)
       .getBoolean("app_lock_enabled", false)
@@ -66,6 +71,33 @@ class MainActivity : ReactActivity() {
         }
       )
     }
+  }
+
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    setIntent(intent)
+    captureWidgetIntent(intent)
+  }
+
+  private fun captureWidgetIntent(incoming: Intent?) {
+    if (incoming == null) return
+    val widgetAction = incoming.getStringExtra(WidgetUpdater.EXTRA_WIDGET_ACTION)
+    if (widgetAction.isNullOrBlank()) return
+
+    val taskId = incoming.getLongExtra(WidgetUpdater.EXTRA_WIDGET_TASK_ID, 0L).takeIf { it != 0L }
+    val projectId = incoming.getLongExtra(WidgetUpdater.EXTRA_WIDGET_PROJECT_ID, 0L).takeIf { it > 0L }
+    val scope = incoming.getStringExtra(WidgetUpdater.EXTRA_WIDGET_SCOPE)
+
+    // Clear extra so configuration changes / activity recreation never replay the same tap twice
+    incoming.removeExtra(WidgetUpdater.EXTRA_WIDGET_ACTION)
+
+    WidgetRepository.stageLaunchAction(
+      action = widgetAction,
+      taskId = taskId,
+      projectId = projectId,
+      scope = scope
+    )
+    GuanacoWidgetsModule.notifyPendingActionsFromNative()
   }
 
   /**

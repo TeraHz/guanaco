@@ -1,3 +1,22 @@
 <resources>
   <string name="app_name">Guanaco</string>
+  <string name="widget_checklist_label">Tasks Checklist</string>
+  <string name="widget_checklist_desc">Check off tasks or add new ones from your home screen</string>
+  <string name="widget_quick_add_label">Quick Add Task</string>
+  <string name="widget_quick_add_desc">One-tap shortcut to add a new task in Guanaco</string>
+  <string name="widget_today_overdue">Today &amp; Overdue</string>
+  <string name="widget_active_list">Active List</string>
+  <string name="widget_all_tasks">All Open Tasks</string>
+  <string name="widget_my_open_tasks">My Open Tasks</string>
+  <string name="widget_add_task_hint">Add task…</string>
+  <string name="widget_new_task_a11y">Add task</string>
+  <string name="widget_complete_task_a11y">Mark task complete</string>
+  <string name="widget_empty_tasks">No open tasks</string>
+  <string name="widget_empty_today">Nothing due today</string>
+  <string name="widget_open_to_load">Tap to open Guanaco</string>
+  <string name="widget_overdue_prefix">Overdue</string>
+  <string name="widget_config_title">Choose List for Widget</string>
+  <string name="widget_config_smart_header">SMART VIEWS</string>
+  <string name="widget_config_lists_header">LISTS</string>
+  <string name="widget_cancel">Cancel</string>
 </resources>

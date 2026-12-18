@@ -27,8 +27,9 @@ Core features:
 • Lists, subtasks & filters: Nested lists, subtasks, labels, priorities, and Vikunja Saved Filters.
 • Quick entry & search: Add tasks with inline shortcuts (#labels, +lists, !priority, due dates, repeats) and search across all lists.
 • Local reminders: On-device notifications with Mark Complete and Snooze actions.
+• Home-screen widgets: Interactive task checklist widget (for Today, any list, or groceries) plus a one-tap Quick-Add widget.
 • Grocery sorting: Automatic supermarket aisle grouping for shopping lists.
-• Tablet & self-hosting friendly: Split-screen tablet layout, Light/Dark/OLED themes, biometric lock, and custom home-server HTTPS certificate support.
+• Tablet & self-hosting friendly: Full Vikunja 2.9 (/api/v2 & /api/v1) compatibility, split-screen tablet layout, Light/Dark/OLED themes, biometric lock, and custom HTTPS certificate support.
 
 Open source (GPL-3.0):
 https://github.com/TeraHz/guanaco

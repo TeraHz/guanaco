@@ -18,6 +18,7 @@ import okhttp3.Interceptor
 import expo.modules.ApplicationLifecycleDispatcher
 import expo.modules.ExpoReactHostFactory
 import com.geodar.guanaco.update.InAppUpdatePackage
+import com.geodar.guanaco.widget.GuanacoWidgetsPackage
 
 private data class ExplicitRefreshCookieTag(val token: String, val host: String)
 
@@ -83,6 +84,7 @@ class MainApplication : Application(), ReactApplication {
       packageList =
         PackageList(this).packages.apply {
           add(InAppUpdatePackage())
+          add(GuanacoWidgetsPackage())
         }
     )
   }

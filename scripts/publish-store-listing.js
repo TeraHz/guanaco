@@ -7,6 +7,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { execFileSync } = require('child_process');
 const { androidpublisher } = require('@googleapis/androidpublisher');
 const { GoogleAuth } = require('google-auth-library');
 
@@ -104,9 +105,74 @@ async function replaceImages(publisher, { packageName, editId, language, imageTy
   }
 }
 
+function loadPlayAuthOptions() {
+  if (process.env.PLAY_SERVICE_ACCOUNT_PATH && fs.existsSync(SERVICE_ACCOUNT_PATH)) {
+    return { keyFile: SERVICE_ACCOUNT_PATH };
+  }
+  const kc = path.join(os.homedir(), 'Library', 'Keychains', 'agent-vault.keychain-db');
+  if (process.platform === 'darwin' && fs.existsSync(kc) && !process.env.PLAY_SERVICE_ACCOUNT_PATH) {
+    const toolEnv = {
+      ...process.env,
+      PATH: `/opt/homebrew/bin:/usr/local/bin:${process.env.PATH || '/usr/bin:/bin'}`,
+    };
+    const unlocked = execFileSync(
+      'swift',
+      [
+        '-e',
+        'import Foundation; import Security; var kc: SecKeychain?; let p = ("~/Library/Keychains/agent-vault.keychain-db" as NSString).expandingTildeInPath; if SecKeychainOpen(p, &kc) == errSecSuccess, let kc = kc { var s: SecKeychainStatus = 0; if SecKeychainGetStatus(kc, &s) == errSecSuccess && (s & SecKeychainStatus(kSecUnlockStateStatus)) != 0 { print("true") } }',
+      ],
+      { encoding: 'utf8', env: toolEnv, stdio: ['ignore', 'pipe', 'ignore'] }
+    ).trim();
+    if (unlocked !== 'true') {
+      throw new Error(
+        '~/Library/Keychains/agent-vault.keychain-db is locked. Unlock it first with: security unlock-keychain ~/Library/Keychains/agent-vault.keychain-db'
+      );
+    }
+    let session = '';
+    try {
+      const bwPass = execFileSync(
+        'security',
+        ['find-generic-password', '-s', 'bw_master_password', '-a', 'dev@geodar.com', '-w', kc],
+        { encoding: 'utf8', env: toolEnv, stdio: ['ignore', 'pipe', 'ignore'] }
+      ).trim();
+      if (bwPass) {
+        session = execFileSync('bw', ['unlock', '--passwordenv', 'BW_PASS', '--raw'], {
+          encoding: 'utf8',
+          env: { ...toolEnv, BW_PASS: bwPass },
+          stdio: ['ignore', 'pipe', 'ignore'],
+        }).trim();
+        const item = JSON.parse(
+          execFileSync(
+            'bw',
+            ['get', 'item', 'Google Play Service Account (guanaco-developer)', '--session', session],
+            { encoding: 'utf8', env: toolEnv, stdio: ['ignore', 'pipe', 'ignore'] }
+          )
+        );
+        const field = (item.fields || []).find((f) => f.name === 'PLAY_SERVICE_ACCOUNT_BASE64');
+        if (field?.value) {
+          const raw = field.value.trim();
+          const jsonStr = raw.startsWith('{') ? raw : Buffer.from(raw, 'base64').toString('utf8');
+          return { credentials: JSON.parse(jsonStr) };
+        }
+      }
+    } catch (_) {
+    } finally {
+      session = '';
+      try {
+        execFileSync('bw', ['lock'], { env: toolEnv, stdio: ['ignore', 'ignore', 'ignore'] });
+      } catch (_) {}
+    }
+  }
+  if (fs.existsSync(SERVICE_ACCOUNT_PATH)) {
+    return { keyFile: SERVICE_ACCOUNT_PATH };
+  }
+  return null;
+}
+
 async function main() {
-  if (!fs.existsSync(SERVICE_ACCOUNT_PATH)) {
-    console.error(`❌ Service account file not found at ${SERVICE_ACCOUNT_PATH}`);
+  const playAuthOptions = loadPlayAuthOptions();
+  if (!playAuthOptions) {
+    console.error(`❌ Service account credentials not found in Vaultwarden or ${SERVICE_ACCOUNT_PATH}`);
     process.exit(1);
   }
 
@@ -121,7 +187,7 @@ async function main() {
   console.log(`• Full  (${copy.fullDescription.length}/4000 chars)`);
 
   const auth = new GoogleAuth({
-    keyFile: SERVICE_ACCOUNT_PATH,
+    ...playAuthOptions,
     scopes: ['https://www.googleapis.com/auth/androidpublisher'],
   });
   const publisher = androidpublisher({ version: 'v3', auth });

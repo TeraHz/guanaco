@@ -211,6 +211,7 @@ export const ProjectTasksScreen: React.FC<ProjectTasksScreenProps> = ({
     isLoading = false,
     isSyncingAll = false,
     pendingOpenTaskId = null,
+    pendingQuickAddFocusSeq = 0,
     syncFailures = EMPTY_SYNC_FAILURES,
     sortModesByProject = EMPTY_SORT_MODES,
     setPendingOpenTaskId,
@@ -270,6 +271,7 @@ export const ProjectTasksScreen: React.FC<ProjectTasksScreenProps> = ({
         isLoading: s.isLoading ?? false,
         isSyncingAll: s.isSyncingAll ?? false,
         pendingOpenTaskId: s.pendingOpenTaskId ?? null,
+        pendingQuickAddFocusSeq: s.pendingQuickAddFocusSeq ?? 0,
         syncFailures: ext.syncFailures ?? EMPTY_SYNC_FAILURES,
         sortModesByProject: ext.sortModesByProject ?? EMPTY_SORT_MODES,
         setPendingOpenTaskId: s.setPendingOpenTaskId,
@@ -666,7 +668,7 @@ export const ProjectTasksScreen: React.FC<ProjectTasksScreenProps> = ({
     }
   }, [selectedProjectId]);
 
-  // Open task detail modal when user taps a local reminder notification (placed AFTER mount fetch effect)
+  // Open task detail modal when user taps a local reminder notification or widget row (placed AFTER mount fetch effect)
   useEffect(() => {
     if (pendingOpenTaskId === null || pendingOpenTaskId === undefined) return;
     const found = (Array.isArray(tasks) ? tasks : []).find((t) => t.id === pendingOpenTaskId);
@@ -683,6 +685,13 @@ export const ProjectTasksScreen: React.FC<ProjectTasksScreenProps> = ({
       setPendingOpenTaskId?.(null);
     }
   }, [pendingOpenTaskId, tasks, isLoading, isSyncingAll, setPendingOpenTaskId]);
+
+  useEffect(() => {
+    if (pendingQuickAddFocusSeq > 0) {
+      closeAllModals();
+      setShowSearch(false);
+    }
+  }, [pendingQuickAddFocusSeq]);
 
   const handleRefresh = async () => {
     if (refreshingRef.current) return;
@@ -2133,6 +2142,7 @@ export const ProjectTasksScreen: React.FC<ProjectTasksScreenProps> = ({
             allProjects={safeProjects}
             availableUsers={isLocalMode ? [] : cachedUsers}
             hideAssignees={isLocalMode}
+            focusTrigger={pendingQuickAddFocusSeq}
             disabled={
               isActiveProjectReadOnly ||
               (!isLocalMode && safeProjects.length > 0 && writableProjects.length === 0)

@@ -45,6 +45,7 @@ import {
   syncAllTaskReminders,
   syncAppBadgeCount,
 } from '../services/localNotifications';
+import { clearAndroidWidgetData } from '../services/androidWidgets';
 import { clearAICoreCache } from '../utils/aiCore';
 import { normalizeHexColor } from '../utils/colors';
 import { normalizeVikunjaDate } from '../utils/dates';
@@ -95,6 +96,8 @@ const CACHE_KEY_APP_BADGE_MODE = '@vikunja_app_badge_mode';
 const CACHE_KEY_SAVED_FILTER_TASKS = '@vikunja_saved_filter_tasks';
 export const CACHE_KEY_SYNC_FAILURES = '@vikunja_sync_failures';
 export const CACHE_KEY_SORT_MODES_BY_PROJECT = '@vikunja_sort_modes_by_project';
+export const CACHE_KEY_SERVER_CAPABILITIES = '@vikunja_server_capabilities';
+const CAPABILITY_REPROBE_INTERVAL_MS = 6 * 60 * 60 * 1000;
 const MAX_SYNC_FAILURE_RECORDS = 100;
 const PROJECT_TASK_FETCH_CONCURRENCY = 3;
 const MIN_REORDER_GAP = 1e-4;
@@ -813,6 +816,7 @@ export interface TaskState {
   lastSelectedProjectFetch: { id: number | null; ts: number } | null;
   localDataVersion: number;
   pendingOpenTaskId: number | null;
+  pendingQuickAddFocusSeq: number;
 
   // Actions
   initialize: (baseUrl: string, token?: string, refreshToken?: string | null) => Promise<void>;
@@ -849,6 +853,7 @@ export interface TaskState {
   setWeekStartDay: (day: WeekStartDay) => Promise<void>;
   setAppBadgeMode: (mode: AppBadgeMode) => Promise<void>;
   setPendingOpenTaskId: (taskId: number | null) => void;
+  requestQuickAddFocus: () => void;
   retrySync: () => Promise<void>;
   setSelectedProjectId: (id: number | null) => void;
   fetchProjects: (options?: { background?: boolean }) => Promise<void>;
@@ -1146,7 +1151,7 @@ export const useTaskStore = create<TaskState>((set, get) => {
       set({ isLoading: true, error: null });
     }
     try {
-      const rawProjects = await client.getProjects();
+      const rawProjects = await client.getProjects({ expand_permissions: true });
       if (epoch !== sessionEpoch) return true;
 
       const existingById = new Map<number, Project>(
@@ -1452,6 +1457,7 @@ export const useTaskStore = create<TaskState>((set, get) => {
     lastSelectedProjectFetch: null,
     localDataVersion: 0,
     pendingOpenTaskId: null,
+    pendingQuickAddFocusSeq: 0,
 
     initialize: async (baseUrl: string, token?: string, refreshToken?: string | null) => {
       // Capture any pending debounced task/project cache snapshots synchronously and advance sessionEpoch
@@ -2036,7 +2042,22 @@ export const useTaskStore = create<TaskState>((set, get) => {
         }
       }
 
-      await syncQueue.loadFromStorage();
+      await Promise.all([
+        syncQueue.loadFromStorage(),
+        AsyncStorage.getItem(CACHE_KEY_SERVER_CAPABILITIES)
+          .then((rawCap) => {
+            if (!rawCap || epoch !== sessionEpoch) return;
+            const parsed = JSON.parse(rawCap);
+            const entry = parsed?.[client.getServerUrl()];
+            if (entry && (entry.apiVersion === 'v2' || entry.apiVersion === 'v1')) {
+              client.setApiVersion(
+                entry.apiVersion,
+                typeof entry.serverVersion === 'string' ? entry.serverVersion : null
+              );
+            }
+          })
+          .catch(() => {}),
+      ]);
       if (epoch !== sessionEpoch) return;
 
       await get().loadCachedData();
@@ -3059,6 +3080,10 @@ export const useTaskStore = create<TaskState>((set, get) => {
       set({ pendingOpenTaskId: taskId });
     },
 
+    requestQuickAddFocus: () => {
+      set((s) => ({ pendingQuickAddFocusSeq: (s.pendingQuickAddFocusSeq || 0) + 1 }));
+    },
+
     retrySync: async () => {
       await get().syncAll({ force: true });
     },
@@ -3184,10 +3209,18 @@ export const useTaskStore = create<TaskState>((set, get) => {
       const created = await client.createProject(input);
       if (epoch !== sessionEpoch) return created;
 
-      const updatedProjects = deduplicateById([...(get().projects || []), created]);
+      // Project write responses omit computed `max_permission` (null on 2.6+, 0 on <2.6); creator always has Admin (2)
+      const normalizedCreated: Project = {
+        ...created,
+        max_permission:
+          typeof created?.max_permission === 'number' && created.max_permission > 0
+            ? created.max_permission
+            : 2,
+      };
+      const updatedProjects = deduplicateById([...(get().projects || []), normalizedCreated]);
       set({ projects: updatedProjects });
       persistProjectsDebounced(updatedProjects, true, epoch);
-      return created;
+      return normalizedCreated;
     },
 
     updateProject: async (projectId: number, input: UpdateProjectInput): Promise<Project> => {
@@ -3294,7 +3327,14 @@ export const useTaskStore = create<TaskState>((set, get) => {
       if (epoch !== sessionEpoch) return updated;
 
       const updatedProjects = (get().projects || []).map((p) =>
-        p.id === projectId ? { ...p, ...updated } : p
+        p.id === projectId
+          ? {
+              ...p,
+              ...updated,
+              // Preserve known `max_permission` because Vikunja project writes return null (2.6+) or 0 (<2.6)
+              ...(p.max_permission !== undefined ? { max_permission: p.max_permission } : {}),
+            }
+          : p
       );
       set({ projects: updatedProjects });
       persistProjectsDebounced(updatedProjects, true, epoch);
@@ -3454,7 +3494,13 @@ export const useTaskStore = create<TaskState>((set, get) => {
 
       const latestSelectedId = get().selectedProjectId;
       const updatedProjects = (get().projects || []).map((p) =>
-        p.id === projectId ? { ...p, ...updated } : p
+        p.id === projectId
+          ? {
+              ...p,
+              ...updated,
+              ...(p.max_permission !== undefined ? { max_permission: p.max_permission } : {}),
+            }
+          : p
       );
       const isArchivedSelected = isArchived && latestSelectedId === projectId;
       const newSelectedId = isArchivedSelected ? null : latestSelectedId;
@@ -3516,7 +3562,13 @@ export const useTaskStore = create<TaskState>((set, get) => {
       if (epoch !== sessionEpoch) return updated;
 
       const updatedProjects = (get().projects || []).map((p) =>
-        p.id === projectId ? { ...p, ...updated } : p
+        p.id === projectId
+          ? {
+              ...p,
+              ...updated,
+              ...(p.max_permission !== undefined ? { max_permission: p.max_permission } : {}),
+            }
+          : p
       );
       set({ projects: updatedProjects });
       persistProjectsDebounced(updatedProjects, true, epoch);
@@ -3650,13 +3702,23 @@ export const useTaskStore = create<TaskState>((set, get) => {
       const dup = await client.duplicateProject(projectId);
       if (epoch !== sessionEpoch) return dup;
 
-      const updatedProjects = deduplicateById([...(get().projects || []), dup]);
+      const normalizedDup: Project =
+        dup && typeof dup === 'object'
+          ? {
+              ...dup,
+              max_permission:
+                typeof dup.max_permission === 'number' && dup.max_permission > 0
+                  ? dup.max_permission
+                  : 2,
+            }
+          : dup;
+      const updatedProjects = deduplicateById([...(get().projects || []), normalizedDup]);
       set({ projects: updatedProjects });
       persistProjectsDebounced(updatedProjects, true, epoch);
       // Refresh projects & tasks in background so server-cloned sub-lists and tasks appear immediately
       get().fetchProjects().catch(() => {});
       get().fetchAllTasks().catch(() => {});
-      return dup;
+      return normalizedDup;
     },
 
     fetchTasks: async (projectId: number) => {
@@ -3863,6 +3925,33 @@ export const useTaskStore = create<TaskState>((set, get) => {
       let hadInboundFailure = false;
 
       try {
+        // 0. Negotiate / refresh `/api/v2` vs `/api/v1` capabilities if unprobed or stale (>6h)
+        if (typeof (client as any).probeServerCapabilities === 'function') {
+          const anyClient = client as any;
+          const lastProbedAt: number = anyClient.__lastCapabilityProbeAt || 0;
+          if (Date.now() - lastProbedAt >= CAPABILITY_REPROBE_INTERVAL_MS) {
+            try {
+              const caps = await client.probeServerCapabilities();
+              anyClient.__lastCapabilityProbeAt = Date.now();
+              if (epoch === sessionEpoch && caps) {
+                AsyncStorage.getItem(CACHE_KEY_SERVER_CAPABILITIES)
+                  .then((rawCap) => {
+                    const prevMap = rawCap ? JSON.parse(rawCap) : {};
+                    return AsyncStorage.setItem(
+                      CACHE_KEY_SERVER_CAPABILITIES,
+                      JSON.stringify({
+                        ...(prevMap && typeof prevMap === 'object' ? prevMap : {}),
+                        [client.getServerUrl()]: caps,
+                      })
+                    );
+                  })
+                  .catch(() => {});
+              }
+            } catch (_) {}
+          }
+        }
+        if (epoch !== sessionEpoch) return;
+
         // 1. Outbound sync: process queued mutations first
         if (syncQueue && typeof syncQueue.processQueue === 'function') {
           await syncQueue.processQueue(options?.force ? { force: true } : undefined);
@@ -3970,7 +4059,7 @@ export const useTaskStore = create<TaskState>((set, get) => {
           typeof client.getLabels === 'function' ? await client.getLabels() : [];
         if (epoch !== sessionEpoch) return;
 
-        const rawProjects = await client.getProjects();
+        const rawProjects = await client.getProjects({ expand_permissions: true });
         if (epoch !== sessionEpoch) return;
 
         const existingById = new Map<number, Project>(
@@ -4198,6 +4287,7 @@ export const useTaskStore = create<TaskState>((set, get) => {
         sortModesByProject: {},
         lastSelectedProjectFetch: null,
         pendingOpenTaskId: null,
+        pendingQuickAddFocusSeq: 0,
         isLoading: false,
         error: null,
         syncStatus: 'synced',
@@ -4206,7 +4296,8 @@ export const useTaskStore = create<TaskState>((set, get) => {
         authRequired: false,
       });
 
-      // 4. Clear offline mutation queue
+      // 4. Clear offline mutation queue & wipe home-screen widget snapshot
+      clearAndroidWidgetData().catch(() => {});
       if (syncQueue && typeof syncQueue.clear === 'function') {
         await syncQueue.clear();
       }

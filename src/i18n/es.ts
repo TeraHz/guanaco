@@ -630,4 +630,16 @@ export const es: Record<TranslationKey, string> = {
   'category.invitations': '✉️ Invitaciones e invitados',
   'category.decor': '🎉 Decoración y lugar',
   'category.activities': '🎵 Actividades y coordinación',
+
+  // Home-Screen Widgets
+  'widget.todayOverdue': 'Hoy y vencidas',
+  'widget.activeList': 'Lista activa',
+  'widget.allTasks': 'Todas las tareas abiertas',
+  'widget.myOpenTasks': 'Mis tareas abiertas',
+  'widget.addTaskHint': 'Añadir tarea…',
+  'widget.emptyTasks': 'No hay tareas pendientes',
+  'widget.emptyToday': 'Nada pendiente para hoy',
+  'widget.openToLoad': 'Toca para abrir Guanaco',
+  'widget.overduePrefix': 'Vencida',
+  'widget.configTitle': 'Elegir lista para el widget',
 };

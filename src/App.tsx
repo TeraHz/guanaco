@@ -18,6 +18,7 @@ import { useShallow } from 'zustand/react/shallow';
 import {
   useTaskStore,
   CACHE_KEY_LOCAL_MODE,
+  CACHE_KEY_SERVER_CAPABILITIES,
   CACHE_KEY_SYNC_FAILURES,
 } from './store/taskStore';
 import { countDistinctPendingChanges, SYNC_QUEUE_STORAGE_KEY } from './store/syncQueue';
@@ -59,6 +60,17 @@ import {
   shouldCompleteTaskFromNotification,
   syncAppBadgeCount,
 } from './services/localNotifications';
+import {
+  clearAndroidWidgetData,
+  drainPendingAndroidWidgetActions,
+  pushAndroidWidgetSnapshotNow,
+  scheduleAndroidWidgetSync,
+  subscribeToAndroidWidgetEvents,
+  WIDGET_SCOPE_MY_TASKS,
+  WIDGET_SCOPE_PROJECT_PREFIX,
+} from './services/androidWidgets';
+import { MY_TASKS_PROJECT_ID } from './utils/taskFilters';
+import { canWriteProject } from './utils/permissions';
 import { isSystemFileDialogRecentlyActive } from './utils/localBackup';
 import { useUpdateStore } from './store/updateStore';
 import { AppUpdatePromptModal } from './components/AppUpdatePromptModal';
@@ -190,10 +202,189 @@ export default function App() {
         isLockedRef.current = false;
         setIsLocked(false);
         setIsAuthenticated(false);
+        clearAndroidWidgetData().catch(() => {});
       }
     });
     return unsub;
   }, []);
+
+  const [widgetSignalSeq, setWidgetSignalSeq] = useState(0);
+
+  useEffect(() => {
+    if (Platform.OS !== 'android') return;
+    return subscribeToAndroidWidgetEvents(() => {
+      setWidgetSignalSeq((s) => s + 1);
+    });
+  }, []);
+
+  // Keep Android home-screen widgets synchronized with live tasks, lists, theme, and language
+  useEffect(() => {
+    if (Platform.OS !== 'android' || !isAuthenticated || isLocked) return;
+
+    const pushFromStore = (state: ReturnType<typeof useTaskStore.getState>, immediate = false) => {
+      const hasSession = Boolean(state.client || state.isLocalMode);
+      if (!hasSession) return;
+      const payload = {
+        hasSession,
+        isLocalMode: Boolean(state.isLocalMode),
+        themeMode: state.themeMode,
+        languagePreference: state.languagePreference,
+        selectedProjectId: state.selectedProjectId,
+        projects: state.projects || [],
+        tasks: state.tasks || [],
+        currentUser: state.currentUser,
+      };
+      if (immediate) {
+        pushAndroidWidgetSnapshotNow(payload).catch(() => {});
+      } else {
+        scheduleAndroidWidgetSync(payload);
+      }
+    };
+
+    pushFromStore(useTaskStore.getState(), true);
+
+    const unsub = useTaskStore.subscribe((state, prev) => {
+      if (
+        state.tasks !== prev.tasks ||
+        state.projects !== prev.projects ||
+        state.selectedProjectId !== prev.selectedProjectId ||
+        state.themeMode !== prev.themeMode ||
+        state.languagePreference !== prev.languagePreference ||
+        state.currentUser !== prev.currentUser ||
+        state.isLocalMode !== prev.isLocalMode ||
+        Boolean(state.client) !== Boolean(prev.client)
+      ) {
+        pushFromStore(state, false);
+      }
+    });
+
+    return unsub;
+  }, [isAuthenticated, isLocked]);
+
+  // Drain queued Android widget check-offs & deep actions (open_task, open_scope, quick_add) once unlocked & hydrated
+  useEffect(() => {
+    if (Platform.OS !== 'android') return;
+    const isBgPastLockGraceNow = Boolean(
+      backgroundedAtRef.current !== null &&
+        Date.now() - backgroundedAtRef.current >= BIOMETRIC_LOCK_GRACE_MS &&
+        getCachedBiometricEnabled() &&
+        !isSystemFileDialogRecentlyActive()
+    );
+    if (
+      !isAuthenticated ||
+      isLocked ||
+      isLockedRef.current ||
+      isBgPastLockGraceNow ||
+      (!hasClient && !isLocalMode)
+    ) {
+      return;
+    }
+
+    let cancelled = false;
+    (async () => {
+      const drained = await drainPendingAndroidWidgetActions();
+      if (cancelled) return;
+      const { completedTaskIds, launchAction } = drained;
+      if (completedTaskIds.length === 0 && !launchAction) {
+        return;
+      }
+
+      const store = useTaskStore.getState();
+      let toggledAny = false;
+      for (const tid of completedTaskIds) {
+        const target = (store.tasks || []).find((tItem) => tItem && tItem.id === tid);
+        if (target && !target.done) {
+          store.toggleTask(tid);
+          toggledAny = true;
+        }
+      }
+
+      if (launchAction) {
+        setIsDrawerOpen(false);
+        if (!isConnectingRef.current) {
+          setShowReauthLogin(false);
+          setShowConnectServerFromLocal(false);
+        }
+
+        const latestStore = useTaskStore.getState();
+        const safeProjects = Array.isArray(latestStore.projects) ? latestStore.projects : [];
+        const resolveTargetProject = (pid?: number, scope?: string): number | null | undefined => {
+          if (typeof pid === 'number' && pid > 0 && safeProjects.some((p) => p && p.id === pid)) {
+            return pid;
+          }
+          if (scope === WIDGET_SCOPE_MY_TASKS && !latestStore.isLocalMode) {
+            return MY_TASKS_PROJECT_ID;
+          }
+          if (scope && scope.startsWith(WIDGET_SCOPE_PROJECT_PREFIX)) {
+            const parsedPid = parseInt(scope.slice(WIDGET_SCOPE_PROJECT_PREFIX.length), 10);
+            if (Number.isFinite(parsedPid) && parsedPid > 0 && safeProjects.some((p) => p && p.id === parsedPid)) {
+              return parsedPid;
+            }
+          }
+          if (scope === 'today' || scope === 'all') {
+            return null;
+          }
+          return undefined;
+        };
+
+        if (launchAction.action === 'open_task' && typeof launchAction.taskId === 'number') {
+          const nextProj = resolveTargetProject(launchAction.projectId, launchAction.scope);
+          if (nextProj !== undefined && nextProj !== latestStore.selectedProjectId) {
+            latestStore.setSelectedProjectId(nextProj);
+          }
+          latestStore.setPendingOpenTaskId(launchAction.taskId);
+        } else if (launchAction.action === 'open_scope') {
+          const nextProj = resolveTargetProject(launchAction.projectId, launchAction.scope);
+          if (nextProj !== undefined && nextProj !== latestStore.selectedProjectId) {
+            latestStore.setSelectedProjectId(nextProj);
+          }
+        } else if (launchAction.action === 'quick_add') {
+          let targetPid = resolveTargetProject(launchAction.projectId, launchAction.scope);
+          if (typeof targetPid === 'number' && targetPid > 0) {
+            const projObj = safeProjects.find((p) => p && p.id === targetPid);
+            if (projObj && (latestStore.isLocalMode || canWriteProject(projObj))) {
+              if (latestStore.selectedProjectId !== targetPid) {
+                latestStore.setSelectedProjectId(targetPid);
+              }
+            }
+          } else {
+            const curSel = latestStore.selectedProjectId;
+            const curProj =
+              typeof curSel === 'number' && curSel > 0
+                ? safeProjects.find((p) => p && p.id === curSel)
+                : null;
+            if (curProj && !latestStore.isLocalMode && !canWriteProject(curProj)) {
+              const writable = safeProjects.find(
+                (p) => p && p.id > 0 && !p.is_saved_filter && !p.is_archived && canWriteProject(p)
+              );
+              if (writable) {
+                latestStore.setSelectedProjectId(writable.id);
+              }
+            }
+          }
+          latestStore.requestQuickAddFocus();
+        }
+      }
+
+      if (toggledAny) {
+        const snapState = useTaskStore.getState();
+        pushAndroidWidgetSnapshotNow({
+          hasSession: Boolean(snapState.client || snapState.isLocalMode),
+          isLocalMode: Boolean(snapState.isLocalMode),
+          themeMode: snapState.themeMode,
+          languagePreference: snapState.languagePreference,
+          selectedProjectId: snapState.selectedProjectId,
+          projects: snapState.projects || [],
+          tasks: snapState.tasks || [],
+          currentUser: snapState.currentUser,
+        }).catch(() => {});
+      }
+    })().catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [hasClient, isAuthenticated, isLocalMode, isLocked, widgetSignalSeq]);
 
   useEffect(() => {
     initNotifications().catch(() => {});
@@ -712,6 +903,7 @@ export default function App() {
           }
 
           if (!isLockedRef.current) {
+            setWidgetSignalSeq((s) => s + 1);
             refreshForegroundState();
             useUpdateStore.getState().checkForUpdate().catch(() => {});
             startPolling();
@@ -934,6 +1126,22 @@ export default function App() {
           baseUrl: normalizedUrl,
           token: candidateToken,
         });
+        const caps = await tempClient.probeServerCapabilities().catch(() => null);
+        if (caps) {
+          (tempClient as any).__lastCapabilityProbeAt = Date.now();
+          await AsyncStorage.getItem(CACHE_KEY_SERVER_CAPABILITIES)
+            .then((rawCap) => {
+              const prevMap = rawCap ? JSON.parse(rawCap) : {};
+              return AsyncStorage.setItem(
+                CACHE_KEY_SERVER_CAPABILITIES,
+                JSON.stringify({
+                  ...(prevMap && typeof prevMap === 'object' ? prevMap : {}),
+                  [tempClient.getServerUrl()]: caps,
+                })
+              );
+            })
+            .catch(() => {});
+        }
         const user = await tempClient.getCurrentUser();
         if (!user || (!user.id && !user.username)) {
           throw new Error(t('auth.invalidApiToken'));
@@ -947,6 +1155,22 @@ export default function App() {
       } else {
         const tempClient = new VikunjaClient({ baseUrl: normalizedUrl });
         passwordAuthClient = tempClient;
+        const caps = await tempClient.probeServerCapabilities().catch(() => null);
+        if (caps) {
+          (tempClient as any).__lastCapabilityProbeAt = Date.now();
+          await AsyncStorage.getItem(CACHE_KEY_SERVER_CAPABILITIES)
+            .then((rawCap) => {
+              const prevMap = rawCap ? JSON.parse(rawCap) : {};
+              return AsyncStorage.setItem(
+                CACHE_KEY_SERVER_CAPABILITIES,
+                JSON.stringify({
+                  ...(prevMap && typeof prevMap === 'object' ? prevMap : {}),
+                  [tempClient.getServerUrl()]: caps,
+                })
+              );
+            })
+            .catch(() => {});
+        }
         const auth = await tempClient.login(
           resolvedUsername,
           secret,
@@ -982,10 +1206,18 @@ export default function App() {
             useTaskStore.setState({ currentUser: authUser });
           }
         } else {
+          const cachedCapsRaw = await AsyncStorage.getItem(CACHE_KEY_SERVER_CAPABILITIES).catch(
+            () => null
+          );
+          const cachedCaps = cachedCapsRaw
+            ? JSON.parse(cachedCapsRaw)?.[parseAndValidateServerUrl(normalizedUrl).serverUrl]
+            : null;
           const migrationClient = new VikunjaClient({
             baseUrl: normalizedUrl,
             token: activeToken,
             refreshToken: activeRefreshToken,
+            apiVersion: cachedCaps?.apiVersion,
+            serverVersion: cachedCaps?.serverVersion,
             onRefreshTokenUpdated: async (nextRt) => {
               activeRefreshToken = nextRt;
               await setStoredRefreshToken(nextRt);

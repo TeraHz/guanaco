@@ -63,9 +63,10 @@
 - **Lists, Sublists & Saved Filters** — Organize nested lists, pin favorites, share lists with teammates, and open your Vikunja Saved Filters right from the sidebar.
 - **Fast Search & Effortless Gestures** — Search across every list by title, note, label, or assignee. Swipe left to complete a task, swipe right to move or delete it, or drag items into your own custom order.
 - **Flexible Schedules & Reminders** — Set due dates, postpone tasks by `+1d / +3d / +1w`, configure custom repeat intervals (every few hours, days, weeks, months, or years), and mark tasks complete or snooze them straight from a notification.
+- **Android Home-Screen Widgets** — Pin a resizable **Tasks Checklist Widget** (Today & Overdue, Active List, All Open Tasks, My Open Tasks, or any specific list like Groceries) to check off tasks and jump to details right from your launcher, plus a compact **Quick-Add** pill widget.
 - **Comfortable on Every Screen** — Choose Light, Dark, or pure black OLED mode, adjust card size and text size separately, and enjoy a side-by-side layout on tablets and foldables.
 - **Multilingual (English, Bulgarian & Spanish)** — Full UI, natural-language quick-add parsing, and on-device smart grocery/aisle grouping in **English**, **Български**, and **Español** (follows your system language or can be switched manually).
-- **Home-Server Friendly** — Sign in with your password (including two-factor codes) or an API token, lock the app with Fingerprint or Face ID, and connect to private home servers using custom certificates on Android.
+- **Home-Server Friendly (Vikunja 2.9 `/api/v2` & `/api/v1`)** — Automatic `/api/v2` negotiation with seamless `/api/v1` fallback, password (+ 2FA) or Personal API Token login, Fingerprint / Face ID app lock, and custom HTTPS certificate trust on Android.
 
 ---
 

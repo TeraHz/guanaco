@@ -26,7 +26,7 @@ Tap **Use Offline on This Device** at the bottom of the welcome screen to start 
 - **Connecting a Server Later (`Settings → Connect a Vikunja Server`):** Whenever you're ready to sync across devices, connect a Vikunja server from Settings and choose whether to **Upload local tasks to server** (preserving sublists, colors, favorites, archive status, labels, tasks, recurrence, reminders, and subtasks) or **Replace with server data**.
 
 ### Connecting to a Vikunja Server
-Enter your Vikunja **Server Address** on the welcome screen (for example, `https://tasks.example.com`). You can paste the normal web address you use in your browser — Guanaco cleans up trailing `/login` or `/api` paths automatically.
+Enter your Vikunja **Server Address** on the welcome screen (for example, `https://tasks.example.com`). You can paste the normal web address you use in your browser — Guanaco cleans up trailing `/login` or `/api` paths automatically and negotiates Vikunja's modern `/api/v2` protocol (Vikunja 2.4–2.9+) with automatic fallback to `/api/v1` for older servers.
 
 <p align="center">
   <img src="assets/screenshots/01-tasks-dark.png" width="250" alt="Dark theme task view" />
@@ -149,6 +149,12 @@ Open **Settings → Preferences** to customize the display:
 - **Language:** Choose **`System`** (automatic), **`English`**, **`Български`** (Bulgarian), or **`Español`** (Spanish). Quick-add shortcuts (such as `утре в 18:30`, `всеки 2 дни`, `!висок` in Bulgarian or `mañana a las 18:30`, `cada 2 días`, `!alta` in Spanish) and smart supermarket aisle grouping work across all three languages. You can also switch languages directly on the sign-in screen.
 - **Appearance:** Choose **`System`**, **`Light`**, **`Dark`**, or **`OLED`** (pure black background for AMOLED screens and dark rooms).
 - **Card & Text Size:** Adjust **Task Box Size** and **Task Text Size** independently from `100%` up to `200%`.
+
+### Android Home-Screen Widgets
+Long-press your Android home screen and open **Widgets → Guanaco** to add:
+- **Guanaco Tasks (Resizable Checklist):** Choose **Today & Overdue**, **Active List in App**, **All Open Tasks**, **My Open Tasks**, or any specific list (such as `Groceries`). Check off items directly on your home screen, tap any task to open its details, tap `＋` to add an item, or reconfigure the widget anytime from Android's widget settings gear.
+- **Guanaco Quick Add (Compact Pill):** One-tap launcher shortcut that opens Guanaco with the Quick-Add bar and keyboard focused.
+- Both widgets follow your Guanaco appearance setting (`System`, `Light`, `Dark`, or pure black `OLED`).
 
 ### Working Offline & Sync Status
 The status pill in the top-right corner tells you whether your changes have reached your server:

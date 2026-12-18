@@ -2,4 +2,15 @@
   <color name="splashscreen_background">#FFFFFF</color>
   <color name="iconBackground">#160D2D</color>
   <color name="colorPrimary">#023c69</color>
+  <color name="widget_card_bg">#FFFFFF</color>
+  <color name="widget_card_border">#E5E5EA</color>
+  <color name="widget_header_divider">#EFEFF4</color>
+  <color name="widget_text_primary">#1C1C1E</color>
+  <color name="widget_text_secondary">#6C6C70</color>
+  <color name="widget_accent">#007AFF</color>
+  <color name="widget_accent_surface">#1A007AFF</color>
+  <color name="widget_danger">#D70015</color>
+  <color name="widget_warning">#C93400</color>
+  <color name="widget_checkbox_stroke">#8E8E93</color>
+  <color name="widget_config_bg">#F2F2F7</color>
 </resources>

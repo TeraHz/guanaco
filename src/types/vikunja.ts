@@ -55,6 +55,14 @@ export interface ProjectTeamShare extends Partial<Team> {
   team?: Team;
 }
 
+export type ApiVersion = 'v1' | 'v2';
+
+export interface ServerCapabilities {
+  apiVersion: ApiVersion;
+  serverVersion: string | null;
+  hasTrash: boolean;
+}
+
 export interface ProjectView {
   id: number;
   title: string;
@@ -62,6 +70,7 @@ export interface ProjectView {
   view_kind: 'list' | 'kanban' | 'gantt' | 'table';
   default_bucket_id?: number;
   done_bucket_id?: number;
+  include_subprojects?: boolean;
   position?: number;
 }
 
@@ -74,6 +83,8 @@ export interface Project {
   parent_project_id?: number;
   is_archived?: boolean;
   is_favorite?: boolean;
+  /** Vikunja 2.9+: whether the project has active user/team/link shares */
+  is_shared?: boolean;
   position?: number;
   views?: ProjectView[];
   /** True when this entry represents a server-side Vikunja Saved Filter */
@@ -142,6 +153,7 @@ export interface Task {
   project_id: number;
   position?: number;
   percent_done?: number;
+  is_favorite?: boolean;
   color?: string;
   hex_color?: string;
   labels?: Label[];
@@ -165,6 +177,7 @@ export interface CreateTaskInput {
   labels?: Label[];
   assignees?: User[];
   percent_done?: number;
+  is_favorite?: boolean;
   color?: string;
   hex_color?: string;
   repeat_after?: number;
@@ -184,6 +197,7 @@ export interface UpdateTaskInput {
   project_id?: number;
   position?: number;
   percent_done?: number;
+  is_favorite?: boolean;
   color?: string;
   hex_color?: string;
   repeat_after?: number;

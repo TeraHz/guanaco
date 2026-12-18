@@ -1,5 +1,6 @@
 import { Platform } from 'react-native';
 import {
+  ApiVersion,
   AuthTokens,
   CreateProjectInput,
   CreateTaskInput,
@@ -9,9 +10,11 @@ import {
   ProjectTeamShare,
   ProjectUserShare,
   ProjectView,
+  ServerCapabilities,
   Task,
   TaskRelation,
   TaskRelationKind,
+  TaskReminder,
   Team,
   UpdateProjectInput,
   UpdateTaskInput,
@@ -22,10 +25,81 @@ import { isZeroDate } from '../utils/dates';
 import { APP_NAME, APP_VERSION } from '../constants/version';
 import { t } from '../i18n';
 
+const MERGE_PATCH_CONTENT_TYPE = 'application/merge-patch+json';
+const VIKUNJA_ZERO_DATE_WIRE = '0001-01-01T00:00:00Z';
+
+export interface ParsedVikunjaSemver {
+  major: number;
+  minor: number;
+  patch: number;
+  isDev: boolean;
+  raw: string;
+}
+
+export function parseVikunjaVersion(raw?: string | null): ParsedVikunjaSemver | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (/^(?:dev|unstable|main|master)\b/i.test(trimmed)) {
+    return { major: 999, minor: 0, patch: 0, isDev: true, raw: trimmed };
+  }
+  const match = trimmed.match(/^v?(\d+)\.(\d+)(?:\.(\d+))?/i);
+  if (!match) return null;
+  const major = parseInt(match[1], 10);
+  const minor = parseInt(match[2], 10);
+  const patch = match[3] !== undefined ? parseInt(match[3], 10) : 0;
+  if (!Number.isFinite(major) || !Number.isFinite(minor) || !Number.isFinite(patch)) {
+    return null;
+  }
+  return { major, minor, patch, isDev: false, raw: trimmed };
+}
+
+export function isVikunjaVersionAtLeast(
+  parsed: ParsedVikunjaSemver | null | undefined,
+  major: number,
+  minor = 0,
+  patch = 0
+): boolean {
+  if (!parsed) return false;
+  if (parsed.isDev) return true;
+  if (parsed.major !== major) return parsed.major > major;
+  if (parsed.minor !== minor) return parsed.minor > minor;
+  return parsed.patch >= patch;
+}
+
+/**
+ * Recursively strips `U+0000` (NUL) characters from strings and object keys before JSON serialization.
+ * Vikunja 2.8+ and 2.9 reject any JSON request body containing `\u0000` on both `/api/v1` and `/api/v2` with HTTP 400.
+ */
+export function stripNulFromJsonValue<T>(value: T): T {
+  if (typeof value === 'string') {
+    return (value.indexOf('\u0000') === -1 ? value : value.replace(/\u0000/g, '')) as unknown as T;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => stripNulFromJsonValue(item)) as unknown as T;
+  }
+  if (value && typeof value === 'object') {
+    const out: Record<string, any> = {};
+    for (const [k, v] of Object.entries(value as Record<string, any>)) {
+      if (v === undefined) continue;
+      const cleanKey = k.indexOf('\u0000') === -1 ? k : k.replace(/\u0000/g, '');
+      out[cleanKey] = stripNulFromJsonValue(v);
+    }
+    return out as T;
+  }
+  return value;
+}
+
+function stringifyJsonPayload(value: unknown): string {
+  return JSON.stringify(stripNulFromJsonValue(value));
+}
+
 export interface VikunjaClientConfig {
   baseUrl: string;
   token?: string;
   refreshToken?: string | null;
+  apiVersion?: ApiVersion;
+  serverVersion?: string | null;
   timeoutMs?: number;
   sessionSignal?: AbortSignal;
   onUnauthorized?: () => void;
@@ -35,6 +109,8 @@ export interface VikunjaClientConfig {
 }
 
 export class VikunjaApiError extends Error {
+  public code?: number;
+
   constructor(
     public status: number,
     message: string,
@@ -43,6 +119,9 @@ export class VikunjaApiError extends Error {
   ) {
     super(message);
     this.name = 'VikunjaApiError';
+    if (data && typeof data === 'object' && typeof data.code === 'number' && data.code !== 0) {
+      this.code = data.code;
+    }
   }
 }
 
@@ -467,10 +546,12 @@ export function resolveHttpRedirectUrl(location: string, baseUrlStr: string): st
 export function parseAndValidateServerUrl(rawUrl: string): ParsedServerUrl {
   const parsed = parseHttpUrl(rawUrl, { defaultHttpsIfMissingScheme: true });
 
-  // Strip Vue hash router paths (e.g. `/#/login`), query strings, trailing slashes, and `/login` or `/api/v1`
+  // Strip Vue hash router paths (e.g. `/#/login`), query strings, trailing slashes, and `/login`, `/api/v1`, or `/api/v2`
   let pathname = (parsed.pathname || '').replace(/\/+$/, '');
-  while (/\/(api\/v1\/login|api\/v1|login)$/i.test(pathname)) {
-    pathname = pathname.replace(/\/(api\/v1\/login|api\/v1|login)$/i, '').replace(/\/+$/, '');
+  while (/\/(api\/v[12]\/(?:login|info)|api\/v[12]|login)$/i.test(pathname)) {
+    pathname = pathname
+      .replace(/\/(api\/v[12]\/(?:login|info)|api\/v[12]|login)$/i, '')
+      .replace(/\/+$/, '');
   }
 
   const serverUrl = `${parsed.origin}${pathname}`;
@@ -688,15 +769,23 @@ interface InternalRequestOptions extends RequestInit {
   _omitAuthHeader?: boolean;
   _timeoutMsOverride?: number;
   _ignoreSessionSignal?: boolean;
+  _acceptNotModified?: boolean;
+  _apiVersionOverride?: ApiVersion;
 }
 
 interface ResponseWithMeta<T> {
   data: T;
+  status: number;
   totalPages: number | null;
   paginationLimit: number | null;
+  maxPermissionHeader: Permission | null;
 }
 
 export class VikunjaClient {
+  private serverUrl: string;
+  private apiVersion: ApiVersion;
+  private serverVersionRaw: string | null = null;
+  private parsedServerVersion: ParsedVikunjaSemver | null = null;
   private baseApiUrl: string;
   private baseOrigin: ParsedHttpUrl;
   private token: string | null = null;
@@ -712,9 +801,20 @@ export class VikunjaClient {
   private lastRefreshError: unknown = null;
   private failedProactiveRefreshForToken: string | null = null;
   private hasNotifiedUnauthorized = false;
+  private knownUsernamesById = new Map<number, string>();
 
   constructor(config: VikunjaClientConfig) {
-    this.baseApiUrl = this.normalizeUrl(config.baseUrl);
+    const parsedServer = parseAndValidateServerUrl(config.baseUrl);
+    this.serverUrl = parsedServer.serverUrl;
+    const explicitV2InUrl = /\/api\/v2(?:\/(?:login|info))?\/?$/i.test(
+      (config.baseUrl || '').trim().split(/[?#]/)[0]
+    );
+    this.apiVersion = config.apiVersion ?? (explicitV2InUrl ? 'v2' : 'v1');
+    if (config.serverVersion) {
+      this.serverVersionRaw = config.serverVersion;
+      this.parsedServerVersion = parseVikunjaVersion(config.serverVersion);
+    }
+    this.baseApiUrl = `${this.serverUrl}/api/${this.apiVersion}`;
     this.baseOrigin = parseHttpUrl(this.baseApiUrl, { defaultHttpsIfMissingScheme: false });
     if (config.token) {
       this.token = config.token;
@@ -730,12 +830,103 @@ export class VikunjaClient {
     this.onTransientRefreshFailure = config.onTransientRefreshFailure;
   }
 
-  private normalizeUrl(url: string): string {
-    return parseAndValidateServerUrl(url).apiBaseUrl;
+  public getServerUrl(): string {
+    return this.serverUrl;
   }
 
   public getBaseApiUrl(): string {
     return this.baseApiUrl;
+  }
+
+  public getApiVersion(): ApiVersion {
+    return this.apiVersion;
+  }
+
+  public getServerVersion(): string | null {
+    return this.serverVersionRaw;
+  }
+
+  public hasTrashSupport(): boolean {
+    if (this.apiVersion !== 'v2') return false;
+    if (!this.parsedServerVersion) return false;
+    return isVikunjaVersionAtLeast(this.parsedServerVersion, 2, 8, 0);
+  }
+
+  public getCapabilities(): ServerCapabilities {
+    return {
+      apiVersion: this.apiVersion,
+      serverVersion: this.serverVersionRaw,
+      hasTrash: this.hasTrashSupport(),
+    };
+  }
+
+  public setApiVersion(apiVersion: ApiVersion, serverVersion?: string | null): void {
+    this.apiVersion = apiVersion === 'v2' ? 'v2' : 'v1';
+    this.baseApiUrl = `${this.serverUrl}/api/${this.apiVersion}`;
+    if (serverVersion !== undefined) {
+      this.serverVersionRaw = serverVersion;
+      this.parsedServerVersion = parseVikunjaVersion(serverVersion);
+    }
+  }
+
+  /**
+   * Probes `/api/v2/info` and `/api/v1/info` to negotiate the highest supported Vikunja API version
+   * (Vikunja 2.4..2.9+ `/api/v2` with automatic fallback to `/api/v1` for 2.0..2.3 or v1-only proxies).
+   * Never downgrades an already-confirmed `/api/v2` capability on transient network failures.
+   */
+  public async probeServerCapabilities(options?: {
+    signal?: AbortSignal;
+    timeoutMs?: number;
+  }): Promise<ServerCapabilities> {
+    const probeTimeout = options?.timeoutMs ?? 6000;
+    const probeVersion = async (ver: ApiVersion): Promise<string | null> => {
+      try {
+        const res = await this.request<any>('/info', {
+          method: 'GET',
+          signal: options?.signal,
+          _apiVersionOverride: ver,
+          _omitAuthHeader: true,
+          _skipAuthRefresh: true,
+          _timeoutMsOverride: probeTimeout,
+        });
+        if (res && typeof res === 'object' && typeof res.version === 'string' && res.version.trim()) {
+          return res.version.trim();
+        }
+      } catch (_) {
+        // Unsupported route or unreachable
+      }
+      return null;
+    };
+
+    const [v2Version, v1Version] = await Promise.all([probeVersion('v2'), probeVersion('v1')]);
+    if (v2Version) {
+      this.setApiVersion('v2', v2Version);
+    } else if (v1Version && this.apiVersion !== 'v2') {
+      this.setApiVersion('v1', v1Version);
+    }
+    return this.getCapabilities();
+  }
+
+  private get createVerb(): 'POST' | 'PUT' {
+    return this.apiVersion === 'v2' ? 'POST' : 'PUT';
+  }
+
+  private get subUpdateVerb(): 'PUT' | 'POST' {
+    return this.apiVersion === 'v2' ? 'PUT' : 'POST';
+  }
+
+  private get searchParamName(): 'q' | 's' {
+    return this.apiVersion === 'v2' ? 'q' : 's';
+  }
+
+  /**
+   * Vikunja 2.4.x rejects v2 merge-patches on subscribed tasks/projects with HTTP 422 unless `"subscription": null` is included.
+   * Fixed in Vikunja 2.5.0..2.9.x, which also accept `"subscription": null` harmlessly.
+   */
+  private needsV2SubscriptionNullPatch(): boolean {
+    if (this.apiVersion !== 'v2') return false;
+    if (!this.parsedServerVersion) return false;
+    return !isVikunjaVersionAtLeast(this.parsedServerVersion, 2, 5, 0);
   }
 
   public setToken(token: string | null): void {
@@ -757,14 +948,27 @@ export class VikunjaClient {
   }
 
   private classifyRefreshError(err: unknown): 'transient_error' | 'auth_error' {
+    const errCode = (err as any)?.code ?? (err as any)?.data?.code;
+    // Vikunja code 16004 = lost concurrent refresh-token rotation race; treat as transient rather than logging out
+    if (errCode === 16004) {
+      return 'transient_error';
+    }
     if (
       err instanceof VikunjaApiError &&
-      (err.status === 400 || err.status === 401 || err.status === 403)
+      (err.status === 400 ||
+        err.status === 401 ||
+        err.status === 403 ||
+        (err.status === 412 && (errCode === 1020 || errCode === 1040)))
     ) {
       return 'auth_error';
     }
     const status = (err as any)?.status ?? (err as any)?.response?.status;
-    if (status === 400 || status === 401 || status === 403) {
+    if (
+      status === 400 ||
+      status === 401 ||
+      status === 403 ||
+      (status === 412 && (errCode === 1020 || errCode === 1040))
+    ) {
       return 'auth_error';
     }
     return 'transient_error';
@@ -901,7 +1105,10 @@ export class VikunjaClient {
       }
     }
 
-    const initialUrl = `${this.baseApiUrl}${endpoint}`;
+    const effectiveBaseApiUrl = options._apiVersionOverride
+      ? `${this.serverUrl}/api/${options._apiVersionOverride}`
+      : this.baseApiUrl;
+    const initialUrl = `${effectiveBaseApiUrl}${endpoint}`;
     const hasBody = options.body !== undefined && options.body !== null;
 
     // Identify Guanaco cleanly in Vikunja's active sessions tab on native OSes while omitting
@@ -974,6 +1181,8 @@ export class VikunjaClient {
         _omitAuthHeader,
         _timeoutMsOverride,
         _ignoreSessionSignal,
+        _acceptNotModified,
+        _apiVersionOverride,
         signal: _ignoredSignal,
         ...fetchInit
       } = options;
@@ -1087,6 +1296,7 @@ export class VikunjaClient {
 
       let totalPages: number | null = null;
       let paginationLimit: number | null = null;
+      let maxPermissionHeader: Permission | null = null;
       if (hasHeadersApi) {
         const rawTotalPages = response.headers.get('x-pagination-total-pages');
         if (rawTotalPages) {
@@ -1102,9 +1312,18 @@ export class VikunjaClient {
             paginationLimit = parsedLimit;
           }
         }
+        const rawPerm = response.headers.get('x-max-permission');
+        if (rawPerm !== null && rawPerm !== '') {
+          const parsedPerm = parseInt(rawPerm, 10);
+          if (parsedPerm === 0 || parsedPerm === 1 || parsedPerm === 2) {
+            maxPermissionHeader = parsedPerm;
+          }
+        }
       }
 
-      if (response.status !== 204 && response.status !== 205) {
+      const isAcceptedNotModified = Boolean(options._acceptNotModified && response.status === 304);
+
+      if (response.status !== 204 && response.status !== 205 && response.status !== 304) {
         const shouldParseJson = hasHeadersApi
           ? contentType.includes('application/json') ||
             contentType.includes('+json') ||
@@ -1120,7 +1339,7 @@ export class VikunjaClient {
         }
       }
 
-      if (!response.ok) {
+      if (!response.ok && !isAcceptedNotModified) {
         if (
           response.status === 401 &&
           !options._isRetry &&
@@ -1166,14 +1385,29 @@ export class VikunjaClient {
           this.onUnauthorized();
         }
 
-        const errorMsg = data?.message || response.statusText || 'API request failed';
-        const isProxy403 =
-          response.status === 403 &&
-          !(data && typeof data === 'object' && typeof data.code === 'number');
+        const errorMsg =
+          (typeof data?.detail === 'string' && data.detail.trim()) ||
+          (typeof data?.message === 'string' && data.message.trim()) ||
+          (typeof data?.title === 'string' && data.title.trim()) ||
+          response.statusText ||
+          'API request failed';
+        const isVikunjaDomainBody = Boolean(
+          data &&
+            typeof data === 'object' &&
+            (typeof data.code === 'number' ||
+              (typeof data.$schema === 'string' && data.$schema.includes('VikunjaErrorModel')))
+        );
+        const isProxy403 = response.status === 403 && !isVikunjaDomainBody;
         throw new VikunjaApiError(response.status, errorMsg, data, isProxy403 || undefined);
       }
 
-      return { data: data as T, totalPages, paginationLimit };
+      return {
+        data: data as T,
+        status: response.status,
+        totalPages,
+        paginationLimit,
+        maxPermissionHeader,
+      };
     } catch (err: any) {
       if (isCallerAborted && !isTimedOut) {
         const abortErr = new Error('Request aborted');
@@ -1229,7 +1463,7 @@ export class VikunjaClient {
 
     const res = await this.request<AuthTokens>('/login', {
       method: 'POST',
-      body: JSON.stringify(payload),
+      body: stringifyJsonPayload(payload),
       credentials: 'include',
       _skipAuthRefresh: true,
       _omitAuthHeader: true,
@@ -1260,6 +1494,40 @@ export class VikunjaClient {
       this.lastRefreshError = null;
       return res;
     } catch (err: any) {
+      // If a reverse proxy only exposed `/api/v1/user/token/refresh` while `/api/v2` returned 404/405, try `/api/v1/user/token/refresh` first
+      if (
+        this.apiVersion === 'v2' &&
+        err instanceof VikunjaApiError &&
+        (err.status === 404 || err.status === 405)
+      ) {
+        try {
+          const v1RefreshRes = await this.request<AuthTokens>('/user/token/refresh', {
+            method: 'POST',
+            credentials: 'include',
+            _skipAuthRefresh: true,
+            _omitAuthHeader: true,
+            _apiVersionOverride: 'v1',
+          });
+          if (v1RefreshRes?.token) {
+            this.setToken(v1RefreshRes.token);
+          }
+          this.lastRefreshOutcome = 'ok';
+          this.lastRefreshError = null;
+          return v1RefreshRes;
+        } catch (v1RefreshErr: any) {
+          if (
+            !(
+              v1RefreshErr instanceof VikunjaApiError &&
+              (v1RefreshErr.status === 404 || v1RefreshErr.status === 405)
+            )
+          ) {
+            this.lastRefreshOutcome = this.classifyRefreshError(v1RefreshErr);
+            this.lastRefreshError = v1RefreshErr;
+            throw v1RefreshErr;
+          }
+        }
+      }
+
       // Pre-2.0 Vikunja fallback: ONLY when `/user/token/refresh` is unsupported (404 or 405),
       // fall back to legacy `POST /user/token` using `Authorization: Bearer <token>`.
       if (err instanceof VikunjaApiError && (err.status === 404 || err.status === 405)) {
@@ -1268,6 +1536,7 @@ export class VikunjaClient {
             method: 'POST',
             credentials: 'include',
             _skipAuthRefresh: true,
+            _apiVersionOverride: 'v1',
           });
           if (legacyRes?.token) {
             this.setToken(legacyRes.token);
@@ -1453,46 +1722,167 @@ export class VikunjaClient {
   // --- Projects Endpoints ---
   public async getProjects(params?: {
     is_archived?: boolean;
+    expand_permissions?: boolean;
     page?: number;
     per_page?: number;
     signal?: AbortSignal;
   }): Promise<Project[]> {
+    const extraParams: Record<string, string | undefined> = {};
+    if (params?.is_archived) {
+      extraParams.is_archived = 'true';
+    }
+    // Vikunja 2.6..2.9+ leaves `max_permission: null` on `/projects` unless `expand=permissions` is passed
+    if (this.apiVersion === 'v2' || params?.expand_permissions) {
+      extraParams.expand = 'permissions';
+    }
     return this.fetchPaginatedList<Project>('/projects', {
       page: params?.page,
       per_page: params?.per_page,
       signal: params?.signal,
-      extraParams: params?.is_archived ? { is_archived: 'true' } : undefined,
+      extraParams: Object.keys(extraParams).length > 0 ? extraParams : undefined,
     });
   }
 
   public async getProject(projectId: number): Promise<Project> {
-    return this.request<Project>(`/projects/${projectId}`, { method: 'GET' });
+    const { data, maxPermissionHeader } = await this.requestWithMeta<Project>(
+      `/projects/${projectId}`,
+      { method: 'GET' }
+    );
+    if (
+      data &&
+      typeof data === 'object' &&
+      (data.max_permission === null || data.max_permission === undefined) &&
+      maxPermissionHeader !== null
+    ) {
+      return { ...data, max_permission: maxPermissionHeader };
+    }
+    return data;
   }
 
   public async createProject(data: CreateProjectInput): Promise<Project> {
+    const body =
+      this.apiVersion === 'v2'
+        ? {
+            title: data.title,
+            ...(data.description !== undefined ? { description: data.description } : {}),
+            ...(data.hex_color !== undefined
+              ? { hex_color: data.hex_color.replace(/^#/, '') }
+              : {}),
+            ...(data.parent_project_id !== undefined
+              ? { parent_project_id: data.parent_project_id }
+              : {}),
+            ...(data.is_favorite !== undefined ? { is_favorite: data.is_favorite } : {}),
+          }
+        : data;
     return this.request<Project>('/projects', {
-      method: 'PUT',
-      body: JSON.stringify(data),
+      method: this.createVerb,
+      body: stringifyJsonPayload(body),
     });
   }
 
   public async updateProject(projectId: number, data: UpdateProjectInput): Promise<Project> {
+    if (this.apiVersion === 'v2') {
+      const v2Patch: Record<string, any> = {};
+      if (data.title !== undefined) v2Patch.title = data.title;
+      if (data.description !== undefined) v2Patch.description = data.description;
+      if (data.hex_color !== undefined) {
+        v2Patch.hex_color = data.hex_color ? data.hex_color.replace(/^#/, '') : '';
+      }
+      if (data.parent_project_id !== undefined) {
+        v2Patch.parent_project_id = data.parent_project_id;
+      }
+      if (data.is_archived !== undefined) v2Patch.is_archived = data.is_archived;
+      if (data.is_favorite !== undefined) v2Patch.is_favorite = data.is_favorite;
+      if (data.position !== undefined && Number.isFinite(data.position) && data.position >= 0.1) {
+        v2Patch.position = data.position;
+      }
+      if (this.needsV2SubscriptionNullPatch()) {
+        v2Patch.subscription = null;
+      }
+      const { data: patched, status } = await this.requestWithMeta<Project>(
+        `/projects/${projectId}`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': MERGE_PATCH_CONTENT_TYPE },
+          body: stringifyJsonPayload(v2Patch),
+          _acceptNotModified: true,
+        }
+      );
+      if (status === 304 || !patched) {
+        return this.getProject(projectId);
+      }
+      return patched;
+    }
+
     return this.request<Project>(`/projects/${projectId}`, {
       method: 'POST',
-      body: JSON.stringify(data),
+      body: stringifyJsonPayload(data),
     });
   }
 
   public async deleteProject(projectId: number): Promise<{ message: string }> {
-    return this.request<{ message: string }>(`/projects/${projectId}`, {
-      method: 'DELETE',
-    });
+    try {
+      return await this.request<{ message: string }>(`/projects/${projectId}`, {
+        method: 'DELETE',
+      });
+    } catch (err: any) {
+      // Vikunja 2.8 & 2.9 return 404 code 3001 (missing) or 3018 (already in trash)
+      if (
+        err instanceof VikunjaApiError &&
+        err.status === 404 &&
+        (err.code === 3001 || err.code === 3018)
+      ) {
+        return { message: 'Project already deleted' };
+      }
+      throw err;
+    }
   }
 
-  public async duplicateProject(projectId: number): Promise<Project> {
-    return this.request<Project>(`/projects/${projectId}/duplicate`, {
-      method: 'PUT',
-    });
+  public async restoreProject(projectId: number): Promise<Project> {
+    if (this.apiVersion !== 'v2') {
+      throw new VikunjaApiError(404, 'Project trash restore requires Vikunja API v2');
+    }
+    try {
+      return await this.request<Project>(`/projects/${projectId}/restore`, {
+        method: 'POST',
+      });
+    } catch (err: any) {
+      if (err instanceof VikunjaApiError && err.status === 404 && err.code === 3001) {
+        return await this.getProject(projectId);
+      }
+      throw err;
+    }
+  }
+
+  public async duplicateProject(
+    projectId: number,
+    options?: { parent_project_id?: number; duplicate_shares?: boolean }
+  ): Promise<Project> {
+    const reqInit: InternalRequestOptions =
+      this.apiVersion === 'v2'
+        ? {
+            method: 'POST',
+            body: stringifyJsonPayload({
+              parent_project_id: options?.parent_project_id ?? 0,
+              duplicate_shares: options?.duplicate_shares ?? false,
+            }),
+          }
+        : {
+            method: 'PUT',
+            ...(options
+              ? {
+                  body: stringifyJsonPayload({
+                    parent_project_id: options.parent_project_id ?? 0,
+                    duplicate_shares: options.duplicate_shares ?? false,
+                  }),
+                }
+              : {}),
+          };
+    const res = await this.request<any>(`/projects/${projectId}/duplicate`, reqInit);
+    if (res && typeof res === 'object' && res.duplicated_project && typeof res.duplicated_project === 'object') {
+      return res.duplicated_project as Project;
+    }
+    return res as Project;
   }
 
   public async getProjectViews(projectId: number): Promise<ProjectView[]> {
@@ -1500,16 +1890,60 @@ export class VikunjaClient {
     return this.normalizeListResponse<ProjectView>(res);
   }
 
+  private rememberUserShareIdentities(shares: ProjectUserShare[]): void {
+    for (const share of shares) {
+      if (!share || typeof share !== 'object') continue;
+      const uname = (share.user?.username || share.username || '').trim();
+      if (!uname) continue;
+      if (typeof share.id === 'number' && share.id > 0) {
+        this.knownUsernamesById.set(share.id, uname);
+      }
+      if (typeof share.user?.id === 'number' && share.user.id > 0) {
+        this.knownUsernamesById.set(share.user.id, uname);
+      }
+    }
+  }
+
+  private async resolveProjectUsernameSegment(
+    projectId: number,
+    userIdOrUsername: number | string
+  ): Promise<string | null> {
+    if (typeof userIdOrUsername === 'string') {
+      const trimmed = userIdOrUsername.trim();
+      return trimmed ? encodeURIComponent(trimmed) : null;
+    }
+    const cached = this.knownUsernamesById.get(userIdOrUsername);
+    if (cached) {
+      return encodeURIComponent(cached);
+    }
+    if (this.apiVersion === 'v2') {
+      try {
+        const shares = await this.getProjectUsers(projectId);
+        this.rememberUserShareIdentities(shares);
+        const resolved = this.knownUsernamesById.get(userIdOrUsername);
+        if (resolved) {
+          return encodeURIComponent(resolved);
+        }
+      } catch (_) {}
+    }
+    return null;
+  }
+
   // --- Project Sharing (Users) ---
   public async getProjectUsers(
     projectId: number,
     params?: { page?: number; per_page?: number; signal?: AbortSignal }
   ): Promise<ProjectUserShare[]> {
-    return this.fetchPaginatedList<ProjectUserShare>(`/projects/${projectId}/users`, {
-      page: params?.page,
-      per_page: params?.per_page,
-      signal: params?.signal,
-    });
+    const shares = await this.fetchPaginatedList<ProjectUserShare>(
+      `/projects/${projectId}/users`,
+      {
+        page: params?.page,
+        per_page: params?.per_page,
+        signal: params?.signal,
+      }
+    );
+    this.rememberUserShareIdentities(shares);
+    return shares;
   }
 
   public async addProjectUser(
@@ -1518,6 +1952,21 @@ export class VikunjaClient {
     permission?: Permission
   ): Promise<any> {
     if (typeof userIdOrInput === 'object') {
+      const perm = userIdOrInput.permission ?? permission ?? 1;
+      if (this.apiVersion === 'v2' && userIdOrInput.username) {
+        const res = await this.request<any>(`/projects/${projectId}/users`, {
+          method: 'POST',
+          body: stringifyJsonPayload({
+            username: userIdOrInput.username,
+            permission: perm,
+          }),
+        });
+        if (res && typeof res === 'object') {
+          this.rememberUserShareIdentities([res as ProjectUserShare]);
+        }
+        return res;
+      }
+
       let resolvedUserId = userIdOrInput.user_id;
       if (!resolvedUserId && userIdOrInput.username) {
         try {
@@ -1528,38 +1977,94 @@ export class VikunjaClient {
           if (found) resolvedUserId = found.id;
         } catch (_) {}
       }
-      const perm = userIdOrInput.permission ?? permission ?? 1;
-      return this.request<any>(`/projects/${projectId}/users`, {
-        method: 'PUT',
-        body: JSON.stringify({
+      const res = await this.request<any>(`/projects/${projectId}/users`, {
+        method: this.createVerb,
+        body: stringifyJsonPayload({
           user_id: resolvedUserId,
           username: userIdOrInput.username,
           permission: perm,
         }),
       });
+      if (res && typeof res === 'object') {
+        this.rememberUserShareIdentities([res as ProjectUserShare]);
+      }
+      return res;
     }
 
+    const knownUsername = this.knownUsernamesById.get(userIdOrInput);
+    const body =
+      this.apiVersion === 'v2' && knownUsername
+        ? { username: knownUsername, permission: permission ?? 1 }
+        : { user_id: userIdOrInput, permission: permission ?? 1 };
+
     return this.request<any>(`/projects/${projectId}/users`, {
-      method: 'PUT',
-      body: JSON.stringify({ user_id: userIdOrInput, permission: permission ?? 1 }),
+      method: this.createVerb,
+      body: stringifyJsonPayload(body),
     });
   }
 
   public async updateProjectUser(
     projectId: number,
-    userId: number,
+    userIdOrUsername: number | string,
     permission: Permission
   ): Promise<any> {
-    return this.request<any>(`/projects/${projectId}/users/${userId}`, {
-      method: 'POST',
-      body: JSON.stringify({ permission }),
-    });
+    const usernameSeg = await this.resolveProjectUsernameSegment(projectId, userIdOrUsername);
+    if (typeof userIdOrUsername === 'string' || (this.apiVersion === 'v2' && usernameSeg)) {
+      const seg = usernameSeg ?? encodeURIComponent(String(userIdOrUsername));
+      return this.request<any>(`/projects/${projectId}/users/${seg}`, {
+        method: this.subUpdateVerb,
+        body: stringifyJsonPayload({ permission }),
+      });
+    }
+
+    try {
+      return await this.request<any>(`/projects/${projectId}/users/${userIdOrUsername}`, {
+        method: this.subUpdateVerb,
+        body: stringifyJsonPayload({ permission }),
+      });
+    } catch (err: any) {
+      if (
+        usernameSeg &&
+        err instanceof VikunjaApiError &&
+        (err.status === 404 || err.status === 400)
+      ) {
+        return this.request<any>(`/projects/${projectId}/users/${usernameSeg}`, {
+          method: this.subUpdateVerb,
+          body: stringifyJsonPayload({ permission }),
+        });
+      }
+      throw err;
+    }
   }
 
-  public async removeProjectUser(projectId: number, userId: number): Promise<any> {
-    return this.request<any>(`/projects/${projectId}/users/${userId}`, {
-      method: 'DELETE',
-    });
+  public async removeProjectUser(
+    projectId: number,
+    userIdOrUsername: number | string
+  ): Promise<any> {
+    const usernameSeg = await this.resolveProjectUsernameSegment(projectId, userIdOrUsername);
+    if (typeof userIdOrUsername === 'string' || (this.apiVersion === 'v2' && usernameSeg)) {
+      const seg = usernameSeg ?? encodeURIComponent(String(userIdOrUsername));
+      return this.request<any>(`/projects/${projectId}/users/${seg}`, {
+        method: 'DELETE',
+      });
+    }
+
+    try {
+      return await this.request<any>(`/projects/${projectId}/users/${userIdOrUsername}`, {
+        method: 'DELETE',
+      });
+    } catch (err: any) {
+      if (
+        usernameSeg &&
+        err instanceof VikunjaApiError &&
+        (err.status === 404 || err.status === 400)
+      ) {
+        return this.request<any>(`/projects/${projectId}/users/${usernameSeg}`, {
+          method: 'DELETE',
+        });
+      }
+      throw err;
+    }
   }
 
   // --- Project Sharing (Teams) ---
@@ -1589,8 +2094,8 @@ export class VikunjaClient {
     const perm =
       typeof teamIdOrInput === 'object' ? teamIdOrInput.permission ?? 0 : permission ?? 0;
     return this.request<any>(`/projects/${projectId}/teams`, {
-      method: 'PUT',
-      body: JSON.stringify({ team_id: teamId, permission: perm }),
+      method: this.createVerb,
+      body: stringifyJsonPayload({ team_id: teamId, permission: perm }),
     });
   }
 
@@ -1600,8 +2105,8 @@ export class VikunjaClient {
     permission: Permission
   ): Promise<any> {
     return this.request<any>(`/projects/${projectId}/teams/${teamId}`, {
-      method: 'POST',
-      body: JSON.stringify({ permission }),
+      method: this.subUpdateVerb,
+      body: stringifyJsonPayload({ permission }),
     });
   }
 
@@ -1614,13 +2119,26 @@ export class VikunjaClient {
   // --- Tasks Endpoints ---
   public async getTasks(
     projectId: number,
-    params?: { page?: number; per_page?: number; filter_by?: string[]; signal?: AbortSignal }
+    params?: {
+      page?: number;
+      per_page?: number;
+      filter_by?: string[];
+      include_subprojects?: boolean;
+      signal?: AbortSignal;
+    }
   ): Promise<Task[]> {
+    const extraParams: Record<string, string | string[] | undefined> = {};
+    if (params?.filter_by?.length) {
+      extraParams.filter_by = params.filter_by;
+    }
+    if (params?.include_subprojects !== undefined) {
+      extraParams.include_subprojects = params.include_subprojects ? 'true' : 'false';
+    }
     return this.fetchPaginatedList<Task>(`/projects/${projectId}/tasks`, {
       page: params?.page,
       per_page: params?.per_page,
       signal: params?.signal,
-      extraParams: params?.filter_by?.length ? { filter_by: params.filter_by } : undefined,
+      extraParams: Object.keys(extraParams).length > 0 ? extraParams : undefined,
     });
   }
 
@@ -1738,83 +2256,123 @@ export class VikunjaClient {
     }
   }
 
-  public async createTask(projectId: number, data: CreateTaskInput): Promise<Task> {
-    const payload: any = { ...data };
-    delete payload.related_tasks;
-    if (payload.color !== undefined && payload.hex_color === undefined) {
-      payload.hex_color = payload.color;
+  private encodeV2Reminder(r: TaskReminder): Record<string, any> | null {
+    if (!r || typeof r !== 'object') return null;
+    const relTo =
+      r.relative_to === 'due_date' ||
+      r.relative_to === 'start_date' ||
+      r.relative_to === 'end_date'
+        ? r.relative_to
+        : '';
+    if (relTo) {
+      return {
+        relative_period: typeof r.relative_period === 'number' ? Math.trunc(r.relative_period) : 0,
+        relative_to: relTo,
+      };
     }
-    this.sanitizePayloadReminders(payload, true);
-    if (Array.isArray(payload.labels)) {
-      payload.labels = payload.labels.filter((l: Label) => l && l.id > 0);
-      if (payload.labels.length === 0) delete payload.labels;
-    }
-    if (Array.isArray(payload.assignees)) {
-      payload.assignees = payload.assignees.filter((u: User) => u && u.id > 0);
-      if (payload.assignees.length === 0) delete payload.assignees;
-    }
-    return this.request<Task>(`/projects/${projectId}/tasks`, {
-      method: 'PUT',
-      body: JSON.stringify(payload),
-    });
-  }
-
-  public async getTask(taskId: number): Promise<Task> {
-    return this.request<Task>(`/tasks/${taskId}`, { method: 'GET' });
-  }
-
-  public async updateTask(taskId: number, data: UpdateTaskInput): Promise<Task> {
-    const payload: any = { ...data };
-    delete payload.related_tasks;
-    if (typeof payload.id === 'number' && payload.id < 0) {
-      delete payload.id;
-    }
-    if (payload.color !== undefined && payload.hex_color === undefined) {
-      payload.hex_color = payload.color;
-    }
-    this.sanitizePayloadReminders(payload, false);
-    if (Array.isArray(payload.labels)) {
-      payload.labels = payload.labels.filter((l: Label) => l && l.id > 0);
-    }
-    if (Array.isArray(payload.assignees)) {
-      payload.assignees = payload.assignees.filter((u: User) => u && u.id > 0);
-    }
-    return this.request<Task>(`/tasks/${taskId}`, {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
-  }
-
-  /**
-   * Fetches the authoritative task via `GET /tasks/:id` (rethrowing on failure so an empty `{}`
-   * payload NEVER wipes server fields), merges `patch`, sends `POST /tasks/:id`, and preserves
-   * non-null relational slices (`labels`, `assignees`, `reminders`, `related_tasks`) omitted in POST response.
-   */
-  public async patchTask(
-    taskId: number,
-    patch: UpdateTaskInput,
-    fallbackSnapshot?: Partial<Task>
-  ): Promise<Task> {
-    const fresh = await this.getTask(taskId);
-    const hasValidFresh = Boolean(
-      fresh &&
-        typeof fresh === 'object' &&
-        typeof fresh.id === 'number' &&
-        typeof fresh.title === 'string' &&
-        fresh.title.length > 0
-    );
-    const baseSource = hasValidFresh ? fresh : fallbackSnapshot;
-    const merged: UpdateTaskInput = {
-      ...(baseSource ? (baseSource as UpdateTaskInput) : {}),
-      ...patch,
+    return {
+      reminder: r.reminder && !isZeroDate(r.reminder) ? r.reminder : VIKUNJA_ZERO_DATE_WIRE,
+      relative_period: 0,
+      relative_to: '',
     };
-    const updated = await this.updateTask(taskId, merged);
+  }
+
+  private buildV2CreateTaskPayload(data: CreateTaskInput): Record<string, any> {
+    const raw: any = { ...data };
+    this.sanitizePayloadReminders(raw, true);
+
+    const out: Record<string, any> = {
+      title: raw.title,
+    };
+    if (raw.description !== undefined) out.description = raw.description;
+    if (raw.done !== undefined) out.done = Boolean(raw.done);
+    if (raw.due_date && !isZeroDate(raw.due_date)) out.due_date = raw.due_date;
+    if (raw.start_date && !isZeroDate(raw.start_date)) out.start_date = raw.start_date;
+    if (raw.end_date && !isZeroDate(raw.end_date)) out.end_date = raw.end_date;
+    if (typeof raw.priority === 'number') out.priority = raw.priority;
+    if (typeof raw.percent_done === 'number') out.percent_done = raw.percent_done;
+    const rawHex = raw.hex_color ?? raw.color;
+    if (typeof rawHex === 'string' && rawHex.trim()) {
+      out.hex_color = rawHex.trim().replace(/^#/, '');
+    }
+    if (typeof raw.repeat_after === 'number') out.repeat_after = Math.trunc(raw.repeat_after);
+    if (typeof raw.repeat_mode === 'number') out.repeat_mode = raw.repeat_mode;
+    if (typeof raw.is_favorite === 'boolean') out.is_favorite = raw.is_favorite;
+    if (Array.isArray(raw.reminders) && raw.reminders.length > 0) {
+      const encoded = raw.reminders
+        .map((r: TaskReminder) => this.encodeV2Reminder(r))
+        .filter(Boolean);
+      if (encoded.length > 0) {
+        out.reminders = encoded;
+      }
+    }
+    return out;
+  }
+
+  private buildV2PatchTaskPayload(
+    patch: UpdateTaskInput,
+    anchorSource?: Partial<Task>
+  ): Record<string, any> {
+    const raw: any = { ...patch };
+    if (Array.isArray(raw.reminders)) {
+      const anchorTestObj: Record<string, any> = {
+        due_date: raw.due_date !== undefined ? raw.due_date : anchorSource?.due_date,
+        start_date: raw.start_date !== undefined ? raw.start_date : anchorSource?.start_date,
+        end_date: raw.end_date !== undefined ? raw.end_date : anchorSource?.end_date,
+        reminders: raw.reminders,
+      };
+      this.sanitizePayloadReminders(anchorTestObj, false);
+      raw.reminders = anchorTestObj.reminders;
+    }
+
+    const out: Record<string, any> = {};
+    if (raw.title !== undefined) out.title = raw.title;
+    if (raw.description !== undefined) out.description = raw.description;
+    if (raw.done !== undefined) out.done = Boolean(raw.done);
+    if (raw.is_favorite !== undefined) out.is_favorite = Boolean(raw.is_favorite);
+    if (raw.priority !== undefined) out.priority = raw.priority;
+    if (raw.percent_done !== undefined) out.percent_done = raw.percent_done;
+    if (raw.hex_color !== undefined || raw.color !== undefined) {
+      const hexVal = raw.hex_color !== undefined ? raw.hex_color : raw.color;
+      out.hex_color = typeof hexVal === 'string' ? hexVal.trim().replace(/^#/, '') : '';
+    }
+    for (const dateKey of ['due_date', 'start_date', 'end_date'] as const) {
+      if (raw[dateKey] !== undefined) {
+        const val = raw[dateKey];
+        out[dateKey] =
+          val === null || val === '' || isZeroDate(val) ? VIKUNJA_ZERO_DATE_WIRE : val;
+      }
+    }
+    if (raw.repeat_after !== undefined) {
+      out.repeat_after = typeof raw.repeat_after === 'number' ? Math.trunc(raw.repeat_after) : 0;
+    }
+    if (raw.repeat_mode !== undefined) out.repeat_mode = raw.repeat_mode;
+    if (typeof raw.project_id === 'number' && raw.project_id > 0) {
+      out.project_id = raw.project_id;
+    }
+    if (Array.isArray(raw.reminders)) {
+      out.reminders = raw.reminders
+        .map((r: TaskReminder) => this.encodeV2Reminder(r))
+        .filter(Boolean);
+    }
+    if (raw.cover_image_attachment_id !== undefined) {
+      out.cover_image_attachment_id = raw.cover_image_attachment_id;
+    }
+    if (Object.keys(out).length > 0 && this.needsV2SubscriptionNullPatch()) {
+      out.subscription = null;
+    }
+    return out;
+  }
+
+  private mergePreservedSlices(
+    updated: Task,
+    sliceSource: Partial<Task> | undefined,
+    patch: UpdateTaskInput
+  ): Task {
     if (!updated || typeof updated !== 'object') {
       return updated;
     }
-
     const result: Task = { ...updated };
-    const sliceSource = hasValidFresh ? fresh : fallbackSnapshot;
     if (sliceSource && typeof sliceSource === 'object') {
       if (
         (result.labels === null || result.labels === undefined) &&
@@ -1845,8 +2403,140 @@ export class VikunjaClient {
         result.related_tasks = sliceSource.related_tasks;
       }
     }
-
     return result;
+  }
+
+  public async createTask(projectId: number, data: CreateTaskInput): Promise<Task> {
+    if (this.apiVersion === 'v2') {
+      const v2Payload = this.buildV2CreateTaskPayload(data);
+      return this.request<Task>(`/projects/${projectId}/tasks`, {
+        method: 'POST',
+        body: stringifyJsonPayload(v2Payload),
+      });
+    }
+
+    const payload: any = { ...data };
+    delete payload.related_tasks;
+    if (payload.color !== undefined && payload.hex_color === undefined) {
+      payload.hex_color = payload.color;
+    }
+    this.sanitizePayloadReminders(payload, true);
+    if (Array.isArray(payload.labels)) {
+      payload.labels = payload.labels.filter((l: Label) => l && l.id > 0);
+      if (payload.labels.length === 0) delete payload.labels;
+    }
+    if (Array.isArray(payload.assignees)) {
+      payload.assignees = payload.assignees.filter((u: User) => u && u.id > 0);
+      if (payload.assignees.length === 0) delete payload.assignees;
+    }
+    return this.request<Task>(`/projects/${projectId}/tasks`, {
+      method: 'PUT',
+      body: stringifyJsonPayload(payload),
+    });
+  }
+
+  public async getTask(taskId: number): Promise<Task> {
+    const { data, maxPermissionHeader } = await this.requestWithMeta<Task>(`/tasks/${taskId}`, {
+      method: 'GET',
+    });
+    if (
+      data &&
+      typeof data === 'object' &&
+      (data as any).max_permission === undefined &&
+      maxPermissionHeader !== null
+    ) {
+      (data as any).max_permission = maxPermissionHeader;
+    }
+    return data;
+  }
+
+  public async updateTask(taskId: number, data: UpdateTaskInput): Promise<Task> {
+    if (this.apiVersion === 'v2') {
+      const v2Body = this.buildV2PatchTaskPayload(data, data as Partial<Task>);
+      if (Object.keys(v2Body).length === 0) {
+        return this.getTask(taskId);
+      }
+      const { data: patched, status } = await this.requestWithMeta<Task>(`/tasks/${taskId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': MERGE_PATCH_CONTENT_TYPE },
+        body: stringifyJsonPayload(v2Body),
+        _acceptNotModified: true,
+      });
+      if (status === 304 || !patched) {
+        return this.getTask(taskId);
+      }
+      return this.mergePreservedSlices(patched, data as Partial<Task>, {});
+    }
+
+    const payload: any = { ...data };
+    delete payload.related_tasks;
+    if (typeof payload.id === 'number' && payload.id < 0) {
+      delete payload.id;
+    }
+    if (payload.color !== undefined && payload.hex_color === undefined) {
+      payload.hex_color = payload.color;
+    }
+    this.sanitizePayloadReminders(payload, false);
+    if (Array.isArray(payload.labels)) {
+      payload.labels = payload.labels.filter((l: Label) => l && l.id > 0);
+    }
+    if (Array.isArray(payload.assignees)) {
+      payload.assignees = payload.assignees.filter((u: User) => u && u.id > 0);
+    }
+    return this.request<Task>(`/tasks/${taskId}`, {
+      method: 'POST',
+      body: stringifyJsonPayload(payload),
+    });
+  }
+
+  /**
+   * On `/api/v2` (Vikunja 2.4..2.9+): sends a single atomic `PATCH /tasks/:id` (`application/merge-patch+json`).
+   * On `/api/v1`: fetches `GET /tasks/:id`, overlays `patch`, and sends `POST /tasks/:id`, preserving
+   * non-null relational slices (`labels`, `assignees`, `reminders`, `related_tasks`) omitted in the write response.
+   */
+  public async patchTask(
+    taskId: number,
+    patch: UpdateTaskInput,
+    fallbackSnapshot?: Partial<Task>
+  ): Promise<Task> {
+    if (this.apiVersion === 'v2') {
+      const v2Body = this.buildV2PatchTaskPayload(patch, fallbackSnapshot);
+      if (Object.keys(v2Body).length === 0) {
+        return this.getTask(taskId);
+      }
+      const { data: patched, status } = await this.requestWithMeta<Task>(`/tasks/${taskId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': MERGE_PATCH_CONTENT_TYPE },
+        body: stringifyJsonPayload(v2Body),
+        _acceptNotModified: true,
+      });
+      if (status === 304 || !patched) {
+        const freshAfter304 = await this.getTask(taskId);
+        return this.mergePreservedSlices(freshAfter304, fallbackSnapshot, patch);
+      }
+      return this.mergePreservedSlices(patched, fallbackSnapshot, patch);
+    }
+
+    const fresh = await this.getTask(taskId);
+    const hasValidFresh = Boolean(
+      fresh &&
+        typeof fresh === 'object' &&
+        typeof fresh.id === 'number' &&
+        typeof fresh.title === 'string' &&
+        fresh.title.length > 0
+    );
+    const baseSource = hasValidFresh ? fresh : fallbackSnapshot;
+    const merged: UpdateTaskInput = {
+      ...(baseSource ? (baseSource as UpdateTaskInput) : {}),
+      ...patch,
+    };
+    const updated = await this.updateTask(taskId, merged);
+    if (!updated || typeof updated !== 'object') {
+      return updated;
+    }
+
+    const sliceSource = hasValidFresh ? fresh : fallbackSnapshot;
+    return this.mergePreservedSlices(updated, sliceSource, patch);
   }
 
   public async toggleTaskDone(
@@ -1871,8 +2561,8 @@ export class VikunjaClient {
     position: number
   ): Promise<any> {
     return this.request<any>(`/tasks/${taskId}/position`, {
-      method: 'POST',
-      body: JSON.stringify({
+      method: this.subUpdateVerb,
+      body: stringifyJsonPayload({
         project_view_id: projectViewId,
         position,
       }),
@@ -1920,20 +2610,69 @@ export class VikunjaClient {
     });
   }
 
+  /**
+   * Restores a trashed task on Vikunja 2.8 & 2.9+ (`/api/v2/tasks/{id}/restore`).
+   * If code `4042` ("not in trash") is returned because the task is already live, returns `getTask(taskId)`.
+   */
+  public async restoreTask(taskId: number): Promise<Task> {
+    if (this.apiVersion !== 'v2') {
+      throw new VikunjaApiError(404, 'Task trash restore requires Vikunja API v2');
+    }
+    try {
+      return await this.request<Task>(`/tasks/${taskId}/restore`, {
+        method: 'POST',
+      });
+    } catch (err: any) {
+      if (err instanceof VikunjaApiError && err.code === 4042) {
+        return await this.getTask(taskId);
+      }
+      throw err;
+    }
+  }
+
+  public async duplicateTaskOnServer(taskId: number): Promise<Task> {
+    const res = await this.request<any>(`/tasks/${taskId}/duplicate`, {
+      method: this.createVerb,
+    });
+    if (res && typeof res === 'object' && res.duplicated_task && typeof res.duplicated_task === 'object') {
+      return res.duplicated_task as Task;
+    }
+    return res as Task;
+  }
+
   // --- Task Relations (Subtasks) & Saved Filter Tasks ---
   public async createTaskRelation(
     taskId: number,
     otherTaskId: number,
     relationKind: TaskRelationKind = 'subtask'
   ): Promise<TaskRelation> {
-    return this.request<TaskRelation>(`/tasks/${taskId}/relations`, {
-      method: 'PUT',
-      body: JSON.stringify({
-        task_id: taskId,
-        other_task_id: otherTaskId,
-        relation_kind: relationKind,
-      }),
-    });
+    const body =
+      this.apiVersion === 'v2'
+        ? {
+            other_task_id: otherTaskId,
+            relation_kind: relationKind,
+          }
+        : {
+            task_id: taskId,
+            other_task_id: otherTaskId,
+            relation_kind: relationKind,
+          };
+    try {
+      return await this.request<TaskRelation>(`/tasks/${taskId}/relations`, {
+        method: this.createVerb,
+        body: stringifyJsonPayload(body),
+      });
+    } catch (err: any) {
+      // Vikunja code 4008 = relation already exists (including when inverse edge was created first)
+      if (err instanceof VikunjaApiError && (err.status === 409 || err.code === 4008)) {
+        return {
+          task_id: taskId,
+          other_task_id: otherTaskId,
+          relation_kind: relationKind,
+        };
+      }
+      throw err;
+    }
   }
 
   public async deleteTaskRelation(
@@ -1941,12 +2680,20 @@ export class VikunjaClient {
     relationKind: TaskRelationKind,
     otherTaskId: number
   ): Promise<{ message: string }> {
-    return this.request<{ message: string }>(
-      `/tasks/${taskId}/relations/${encodeURIComponent(relationKind)}/${otherTaskId}`,
-      {
-        method: 'DELETE',
+    try {
+      return await this.request<{ message: string }>(
+        `/tasks/${taskId}/relations/${encodeURIComponent(relationKind)}/${otherTaskId}`,
+        {
+          method: 'DELETE',
+        }
+      );
+    } catch (err: any) {
+      // Vikunja code 4009 = relation does not exist
+      if (err instanceof VikunjaApiError && (err.status === 404 || err.code === 4009)) {
+        return { message: 'Relation already removed' };
       }
-    );
+      throw err;
+    }
   }
 
   public async getSavedFilterTasks(
@@ -2004,16 +2751,20 @@ export class VikunjaClient {
   }
 
   public async createLabel(title: string, hex_color?: string): Promise<Label> {
+    const cleanHex =
+      this.apiVersion === 'v2' && typeof hex_color === 'string'
+        ? hex_color.replace(/^#/, '')
+        : hex_color;
     return this.request<Label>('/labels', {
-      method: 'PUT',
-      body: JSON.stringify({ title, hex_color }),
+      method: this.createVerb,
+      body: stringifyJsonPayload({ title, ...(cleanHex !== undefined ? { hex_color: cleanHex } : {}) }),
     });
   }
 
   public async addLabelToTask(taskId: number, labelId: number): Promise<any> {
     return this.request<any>(`/tasks/${taskId}/labels`, {
-      method: 'PUT',
-      body: JSON.stringify({ label_id: labelId }),
+      method: this.createVerb,
+      body: stringifyJsonPayload({ label_id: labelId }),
     });
   }
 
@@ -2027,9 +2778,28 @@ export class VikunjaClient {
     id: number,
     input: { title?: string; hex_color?: string; description?: string }
   ): Promise<Label> {
+    if (this.apiVersion === 'v2') {
+      const v2Patch: Record<string, any> = {};
+      if (input.title !== undefined) v2Patch.title = input.title;
+      if (input.description !== undefined) v2Patch.description = input.description;
+      if (input.hex_color !== undefined) {
+        v2Patch.hex_color = input.hex_color ? input.hex_color.replace(/^#/, '') : '';
+      }
+      const { data: patched, status } = await this.requestWithMeta<Label>(`/labels/${id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': MERGE_PATCH_CONTENT_TYPE },
+        body: stringifyJsonPayload(v2Patch),
+        _acceptNotModified: true,
+      });
+      if (status === 304 || !patched) {
+        return this.request<Label>(`/labels/${id}`, { method: 'GET' });
+      }
+      return patched;
+    }
+
     return this.request<Label>(`/labels/${id}`, {
       method: 'POST',
-      body: JSON.stringify(input),
+      body: stringifyJsonPayload(input),
     });
   }
 
@@ -2076,8 +2846,18 @@ export class VikunjaClient {
         try {
           await this.removeLabelFromTask(taskId, rem.id);
         } catch (err: any) {
-          if (err instanceof VikunjaApiError && err.status === 404) {
+          if (err instanceof VikunjaApiError && (err.status === 404 || err.code === 8002)) {
             // Label already detached or deleted on server
+          } else if (err instanceof VikunjaApiError && err.status === 403 && !err.isProxyError) {
+            // Vikunja answers 403 (not 404) when detaching a label that is already not on the task;
+            // verify against GET /tasks/:id so retried removals succeed idempotently.
+            const checkTask = await this.getTask(taskId);
+            const stillAttached =
+              Array.isArray(checkTask?.labels) &&
+              checkTask.labels.some((lbl) => lbl && lbl.id === rem.id);
+            if (stillAttached) {
+              throw err;
+            }
           } else {
             throw err;
           }
@@ -2151,8 +2931,11 @@ export class VikunjaClient {
           alreadyAttachedIds.add(finalLabel.id);
           alreadyAttachedTitles.add(finalLabel.title.trim().toLowerCase());
         } catch (err: any) {
-          if (err instanceof VikunjaApiError && (err.status === 409 || err.status === 400)) {
-            // Already attached
+          if (
+            err instanceof VikunjaApiError &&
+            (err.status === 409 || err.status === 400 || err.code === 8001)
+          ) {
+            // Already attached (8001)
           } else {
             throw err;
           }
@@ -2167,16 +2950,44 @@ export class VikunjaClient {
 
   // --- Assignees Endpoints ---
   public async searchUsers(query: string): Promise<User[]> {
-    const res = await this.request<any>(`/users/search?s=${encodeURIComponent(query)}`, {
-      method: 'GET',
-    });
-    return this.normalizeListResponse<User>(res);
+    const rememberUsers = (users: User[]): User[] => {
+      for (const u of users) {
+        if (u && typeof u.id === 'number' && u.id > 0 && typeof u.username === 'string' && u.username.trim()) {
+          this.knownUsernamesById.set(u.id, u.username.trim());
+        }
+      }
+      return users;
+    };
+
+    if (this.apiVersion === 'v2') {
+      const trimmed = (query || '').trim();
+      if (!trimmed) return [];
+      const res = await this.request<any>(`/users?${this.searchParamName}=${encodeURIComponent(trimmed)}`, {
+        method: 'GET',
+      });
+      return rememberUsers(this.normalizeListResponse<User>(res));
+    }
+
+    try {
+      const res = await this.request<any>(`/users/search?s=${encodeURIComponent(query)}`, {
+        method: 'GET',
+      });
+      return rememberUsers(this.normalizeListResponse<User>(res));
+    } catch (err: any) {
+      if (err instanceof VikunjaApiError && (err.status === 404 || err.status === 405)) {
+        const fallbackRes = await this.request<any>(`/users?s=${encodeURIComponent(query)}`, {
+          method: 'GET',
+        });
+        return rememberUsers(this.normalizeListResponse<User>(fallbackRes));
+      }
+      throw err;
+    }
   }
 
   public async addAssigneeToTask(taskId: number, userId: number): Promise<any> {
     return this.request<any>(`/tasks/${taskId}/assignees`, {
-      method: 'PUT',
-      body: JSON.stringify({ user_id: userId }),
+      method: this.createVerb,
+      body: stringifyJsonPayload({ user_id: userId }),
     });
   }
 
@@ -2250,8 +3061,11 @@ export class VikunjaClient {
           await this.addAssigneeToTask(taskId, finalUser.id);
           prevIds.add(finalUser.id);
         } catch (err: any) {
-          if (err instanceof VikunjaApiError && (err.status === 409 || err.status === 400)) {
-            // Already assigned
+          if (
+            err instanceof VikunjaApiError &&
+            (err.status === 409 || err.status === 400 || err.code === 4021)
+          ) {
+            // Already assigned (4021)
           } else {
             throw err;
           }

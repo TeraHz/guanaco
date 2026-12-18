@@ -26,8 +26,9 @@ Funciones principales:
 • Listas, subtareas y filtros: Listas anidadas, subtareas, etiquetas, prioridades y filtros guardados de Vikunja.
 • Entrada rápida y búsqueda: Añade tareas con atajos (#etiquetas, +listas, !prioridad, fechas, repeticiones) y busca en todas las listas.
 • Recordatorios locales: Notificaciones en el dispositivo con opciones para completar o posponer.
+• Widgets de inicio: Widget interactivo de lista de tareas (para Hoy o cualquier lista) y widget de entrada rápida.
 • Lista de la compra: Agrupación automática por pasillos del supermercado.
-• Pensado para tablets y autoalojamiento: Vista dividida en tablets, temas Claro/Oscuro/OLED, bloqueo biométrico y soporte para certificados HTTPS propios.
+• Pensado para tablets y autoalojamiento: Compatibilidad completa con Vikunja 2.9 (/api/v2 y /api/v1), vista dividida en tablets, temas Claro/Oscuro/OLED, bloqueo biométrico y certificados HTTPS propios.
 
 Código abierto (GPL-3.0):
 https://github.com/TeraHz/guanaco

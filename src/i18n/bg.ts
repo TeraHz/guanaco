@@ -627,4 +627,16 @@ export const bg: Record<TranslationKey, string> = {
   'category.invitations': '✉️ Покани и гости',
   'category.decor': '🎉 Украса и място',
   'category.activities': '🎵 Дейности и организация',
+
+  // Home-Screen Widgets
+  'widget.todayOverdue': 'За днес и просрочени',
+  'widget.activeList': 'Текущ списък',
+  'widget.allTasks': 'Всички отворени задачи',
+  'widget.myOpenTasks': 'Моите задачи',
+  'widget.addTaskHint': 'Добави задача…',
+  'widget.emptyTasks': 'Няма отворени задачи',
+  'widget.emptyToday': 'Няма задачи за днес',
+  'widget.openToLoad': 'Докоснете за отваряне на Guanaco',
+  'widget.overduePrefix': 'Просрочена',
+  'widget.configTitle': 'Изберете списък за джаджата',
 };
