@@ -37,6 +37,8 @@ import {
   FilterType,
   DueFilterType,
 } from '../hooks/useFilteredSortedTasks';
+import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts';
+import { SharedTaskDraft } from '../utils/shareIntent';
 import { MY_TASKS_PROJECT_ID } from '../utils/taskFilters';
 import * as Haptics from 'expo-haptics';
 import { safeHaptics } from '../utils/haptics';
@@ -211,10 +213,12 @@ export const ProjectTasksScreen: React.FC<ProjectTasksScreenProps> = ({
     isLoading = false,
     isSyncingAll = false,
     pendingOpenTaskId = null,
+    pendingSharedDraft = null,
     pendingQuickAddFocusSeq = 0,
     syncFailures = EMPTY_SYNC_FAILURES,
     sortModesByProject = EMPTY_SORT_MODES,
     setPendingOpenTaskId,
+    setPendingSharedDraft,
     toggleTask,
     reenableTask,
     updateTaskLabels,
@@ -271,10 +275,12 @@ export const ProjectTasksScreen: React.FC<ProjectTasksScreenProps> = ({
         isLoading: s.isLoading ?? false,
         isSyncingAll: s.isSyncingAll ?? false,
         pendingOpenTaskId: s.pendingOpenTaskId ?? null,
+        pendingSharedDraft: (s as any).pendingSharedDraft ?? null,
         pendingQuickAddFocusSeq: s.pendingQuickAddFocusSeq ?? 0,
         syncFailures: ext.syncFailures ?? EMPTY_SYNC_FAILURES,
         sortModesByProject: ext.sortModesByProject ?? EMPTY_SORT_MODES,
         setPendingOpenTaskId: s.setPendingOpenTaskId,
+        setPendingSharedDraft: (s as any).setPendingSharedDraft,
         toggleTask: s.toggleTask,
         reenableTask: s.reenableTask,
         updateTaskLabels: s.updateTaskLabels,
@@ -304,6 +310,8 @@ export const ProjectTasksScreen: React.FC<ProjectTasksScreenProps> = ({
   );
 
   const [keyboardHeight, setKeyboardHeight] = useState(0);
+  const [sharedCreateDraft, setSharedCreateDraft] = useState<SharedTaskDraft | null>(null);
+  const searchInputRef = useRef<TextInput>(null);
 
   useEffect(() => {
     if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
@@ -428,6 +436,7 @@ export const ProjectTasksScreen: React.FC<ProjectTasksScreenProps> = ({
     setEditingLabelsRef(null);
     setSelectedTaskRef(null);
     setShowCreateTaskModal(false);
+    setSharedCreateDraft(null);
     setActionSheetProjectId(null);
     setConfirmingProjectDelete(false);
     setEditorProjectId(null);
@@ -490,6 +499,55 @@ export const ProjectTasksScreen: React.FC<ProjectTasksScreenProps> = ({
     () => safeProjects.filter((p) => isLocalMode || canWriteProject(p)),
     [safeProjects, isLocalMode]
   );
+
+  useEffect(() => {
+    if (!pendingSharedDraft) return;
+    closeAllModals();
+    setSharedCreateDraft(pendingSharedDraft);
+    setShowCreateTaskModal(true);
+    setPendingSharedDraft?.(null);
+  }, [pendingSharedDraft, setPendingSharedDraft]);
+
+  const hasAnyForegroundModalOpen = Boolean(
+    selectedTaskRef ||
+      showCreateTaskModal ||
+      showSortModal ||
+      showLabelManagementModal ||
+      movingTaskRef ||
+      editingLabelsRef ||
+      actionSheetProjectId !== null ||
+      showEditor ||
+      sharingProjectId !== null
+  );
+
+  useKeyboardShortcuts({
+    enabled: Boolean(client || isLocalMode) && !hasAnyForegroundModalOpen,
+    onNewTask: () => {
+      if (writableProjects.length > 0) {
+        closeAllModals();
+        setShowCreateTaskModal(true);
+      }
+    },
+    onFocusSearch: () => {
+      if (showSearch) {
+        searchInputRef.current?.focus();
+      } else {
+        setShowSearch(true);
+      }
+    },
+    onRefresh: client
+      ? () => {
+          syncAll?.();
+        }
+      : undefined,
+    onEscape: () => {
+      if (showSearch && searchQuery) {
+        setSearchQuery('');
+      } else if (showSearch) {
+        setShowSearch(false);
+      }
+    },
+  });
 
   const allPositiveProjects = useMemo(
     () => (Array.isArray(projects) ? projects.filter((p) => p.id > 0) : []),
@@ -1302,6 +1360,7 @@ export const ProjectTasksScreen: React.FC<ProjectTasksScreenProps> = ({
               ]}
             >
               <TextInput
+                ref={searchInputRef}
                 testID="task-search-input"
                 style={[styles.searchInput, { color: theme.colors.text }]}
                 placeholder={
@@ -2237,9 +2296,11 @@ export const ProjectTasksScreen: React.FC<ProjectTasksScreenProps> = ({
         defaultProjectId={defaultTargetProjectId}
         weekStartDay={weekStartDay}
         hideAssignees={isLocalMode}
+        initialDraft={showCreateTaskModal && !liveSelectedTask ? sharedCreateDraft : null}
         onClose={() => {
           setSelectedTaskRef(null);
           setShowCreateTaskModal(false);
+          setSharedCreateDraft(null);
         }}
         onSave={(taskId, updates) => {
           updateTaskDetails(taskId, updates);

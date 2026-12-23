@@ -32,11 +32,15 @@ import {
   getStoredAuth,
   setStoredAuth,
   setStoredRefreshToken,
+  getStoredCustomHeaders,
+  setStoredCustomHeaders,
   isPersonalApiToken,
   STORAGE_KEY_USERNAME,
   STORAGE_KEY_SAVED_USERNAME,
   LEGACY_STORAGE_KEY_PASSWORD,
 } from '../utils/biometrics';
+import { CustomHeadersMap, sanitizeCustomHeaders } from '../utils/customHeaders';
+import { SharedTaskDraft } from '../utils/shareIntent';
 import {
   initNotifications,
   scheduleTaskReminders,
@@ -816,10 +820,16 @@ export interface TaskState {
   lastSelectedProjectFetch: { id: number | null; ts: number } | null;
   localDataVersion: number;
   pendingOpenTaskId: number | null;
+  pendingSharedDraft: SharedTaskDraft | null;
   pendingQuickAddFocusSeq: number;
 
   // Actions
-  initialize: (baseUrl: string, token?: string, refreshToken?: string | null) => Promise<void>;
+  initialize: (
+    baseUrl: string,
+    token?: string,
+    refreshToken?: string | null,
+    customHeaders?: CustomHeadersMap | null
+  ) => Promise<void>;
   initializeLocalMode: (options?: { seedDefaultsIfEmpty?: boolean }) => Promise<void>;
   seedMigratedServerState: (data: {
     projects: Project[];
@@ -853,7 +863,9 @@ export interface TaskState {
   setWeekStartDay: (day: WeekStartDay) => Promise<void>;
   setAppBadgeMode: (mode: AppBadgeMode) => Promise<void>;
   setPendingOpenTaskId: (taskId: number | null) => void;
+  setPendingSharedDraft: (draft: SharedTaskDraft | null) => void;
   requestQuickAddFocus: () => void;
+  updateCustomHeaders: (headers: CustomHeadersMap) => Promise<CustomHeadersMap>;
   retrySync: () => Promise<void>;
   setSelectedProjectId: (id: number | null) => void;
   fetchProjects: (options?: { background?: boolean }) => Promise<void>;
@@ -1457,9 +1469,15 @@ export const useTaskStore = create<TaskState>((set, get) => {
     lastSelectedProjectFetch: null,
     localDataVersion: 0,
     pendingOpenTaskId: null,
+    pendingSharedDraft: null,
     pendingQuickAddFocusSeq: 0,
 
-    initialize: async (baseUrl: string, token?: string, refreshToken?: string | null) => {
+    initialize: async (
+      baseUrl: string,
+      token?: string,
+      refreshToken?: string | null,
+      customHeaders?: CustomHeadersMap | null
+    ) => {
       // Capture any pending debounced task/project cache snapshots synchronously and advance sessionEpoch
       // BEFORE the first `await` so overlapping initializations never race on disk or state!
       let flushTasksSnapshot: Task[] | null = null;
@@ -1503,12 +1521,19 @@ export const useTaskStore = create<TaskState>((set, get) => {
       await AsyncStorage.removeItem(CACHE_KEY_LOCAL_MODE).catch(() => {});
       if (epoch !== sessionEpoch) return;
 
+      const resolvedCustomHeaders =
+        customHeaders !== undefined
+          ? sanitizeCustomHeaders(customHeaders)
+          : await getStoredCustomHeaders();
+      if (epoch !== sessionEpoch) return;
+
       let lastRefreshTransient = false;
 
       const client = new VikunjaClient({
         baseUrl,
         token,
         refreshToken: refreshToken ?? null,
+        customHeaders: resolvedCustomHeaders,
         sessionSignal: controller.signal,
       });
       const syncQueue = new SyncQueue(client);
@@ -3080,6 +3105,23 @@ export const useTaskStore = create<TaskState>((set, get) => {
       set({ pendingOpenTaskId: taskId });
     },
 
+    setPendingSharedDraft: (draft: SharedTaskDraft | null) => {
+      set({ pendingSharedDraft: draft });
+    },
+
+    updateCustomHeaders: async (headers: CustomHeadersMap): Promise<CustomHeadersMap> => {
+      const epoch = sessionEpoch;
+      const sanitized = await setStoredCustomHeaders(headers);
+      if (epoch !== sessionEpoch) {
+        return sanitized;
+      }
+      const activeClient = get().client;
+      if (activeClient && typeof activeClient.setCustomHeaders === 'function') {
+        activeClient.setCustomHeaders(sanitized);
+      }
+      return sanitized;
+    },
+
     requestQuickAddFocus: () => {
       set((s) => ({ pendingQuickAddFocusSeq: (s.pendingQuickAddFocusSeq || 0) + 1 }));
     },
@@ -4287,6 +4329,7 @@ export const useTaskStore = create<TaskState>((set, get) => {
         sortModesByProject: {},
         lastSelectedProjectFetch: null,
         pendingOpenTaskId: null,
+        pendingSharedDraft: null,
         pendingQuickAddFocusSeq: 0,
         isLoading: false,
         error: null,

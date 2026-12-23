@@ -19,6 +19,7 @@ import { useAppTheme } from '../utils/theme';
 import { hexToRgba } from '../utils/colors';
 import {
   getStoredAuth,
+  getStoredCustomHeaders,
   checkBiometricAvailable,
   isBiometricEnabled,
   authenticateWithBiometrics,
@@ -27,6 +28,14 @@ import {
   STORAGE_KEY_USERNAME,
   STORAGE_KEY_SAVED_USERNAME,
 } from '../utils/biometrics';
+import {
+  CustomHeaderEntry,
+  CustomHeadersMap,
+  customHeadersToEntries,
+  sanitizeCustomHeaders,
+  validateCustomHeaderEntries,
+} from '../utils/customHeaders';
+import { CustomHeadersEditor } from '../components/CustomHeadersEditor';
 import {
   parseAndValidateServerUrl,
   isTotpRequiredError,
@@ -39,6 +48,7 @@ export interface LoginConnectOptions {
   totpPasscode?: string;
   allowInsecureHttp?: boolean;
   migrationMode?: 'merge' | 'replace';
+  customHeaders?: CustomHeadersMap;
 }
 
 export interface LoginScreenProps {
@@ -74,6 +84,12 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const [totpPasscode, setTotpPasscode] = useState('');
   const [showTotp, setShowTotp] = useState(false);
   const [showSecret, setShowSecret] = useState(false);
+  const [showCustomHeaders, setShowCustomHeaders] = useState(false);
+  const [customHeaderEntries, setCustomHeaderEntries] = useState<CustomHeaderEntry[]>([]);
+  const [customHeaderInvalidIndices, setCustomHeaderInvalidIndices] = useState<number[]>([]);
+  const [customHeadersError, setCustomHeadersError] = useState<string | null>(null);
+  const [customHeadersTouched, setCustomHeadersTouched] = useState(false);
+  const loadedHeadersServerUrlRef = React.useRef<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [pendingInsecureHttpUrl, setPendingInsecureHttpUrl] = useState<string | null>(null);
@@ -88,10 +104,20 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     const loadSavedCredentials = async () => {
       try {
         const stored = await getStoredAuth();
+        const storedHeaders = await getStoredCustomHeaders();
         if (!mounted) return;
 
         if (stored.serverUrl) setServerUrl(stored.serverUrl);
         if (stored.username) setUsername(stored.username);
+        const existingEntries = customHeadersToEntries(storedHeaders);
+        if (existingEntries.length > 0 && stored.serverUrl) {
+          try {
+            loadedHeadersServerUrlRef.current = parseAndValidateServerUrl(stored.serverUrl).serverUrl;
+          } catch (_) {
+            loadedHeadersServerUrlRef.current = stored.serverUrl.trim().toLowerCase();
+          }
+          setCustomHeaderEntries(existingEntries);
+        }
 
         const biometricActive =
           (await isBiometricEnabled()) && (await checkBiometricAvailable());
@@ -171,16 +197,34 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       return;
     }
 
+    const headerValidation = validateCustomHeaderEntries(customHeaderEntries);
+    if (!headerValidation.valid) {
+      setShowCustomHeaders(true);
+      setCustomHeaderInvalidIndices(headerValidation.invalidIndices);
+      setCustomHeadersError(
+        headerValidation.errorCode === 'too_large'
+          ? t('customHeaders.tooLargeError')
+          : t('customHeaders.invalidError')
+      );
+      safeHaptics.notification(Haptics.NotificationFeedbackType.Error);
+      return;
+    }
+
     setPendingInsecureHttpUrl(null);
+    setCustomHeaderInvalidIndices([]);
+    setCustomHeadersError(null);
     setLoading(true);
 
     try {
       const cleanTotp = totpPasscode.trim();
+      const sanitizedHeaders = headerValidation.sanitized;
+      const hasCustomHeaders = Object.keys(sanitizedHeaders).length > 0 || customHeadersTouched;
       const needsOptions =
         effectiveTokenMode ||
         Boolean(cleanTotp) ||
         isInsecureHttp ||
-        isConnectingFromLocal;
+        isConnectingFromLocal ||
+        hasCustomHeaders;
 
       let connectResult: void | { cancelled?: boolean };
       if (needsOptions) {
@@ -189,6 +233,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         if (cleanTotp && !effectiveTokenMode) opts.totpPasscode = cleanTotp;
         if (isInsecureHttp) opts.allowInsecureHttp = true;
         if (isConnectingFromLocal) opts.migrationMode = migrationMode;
+        if (hasCustomHeaders) opts.customHeaders = sanitizedHeaders;
         connectResult = await onConnect(normalizedUrl, cleanUser, secretValue, opts);
       } else {
         connectResult = await onConnect(normalizedUrl, cleanUser, secretValue);
@@ -489,6 +534,25 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                 onChangeText={(val) => {
                   setServerUrl(val);
                   if (pendingInsecureHttpUrl) setPendingInsecureHttpUrl(null);
+                  // Never leak Server A's pre-loaded proxy headers to Server B when user edits server URL
+                  if (
+                    loadedHeadersServerUrlRef.current &&
+                    !customHeadersTouched &&
+                    customHeaderEntries.length > 0
+                  ) {
+                    let nextCanonical: string | null = null;
+                    try {
+                      nextCanonical = parseAndValidateServerUrl(val).serverUrl;
+                    } catch (_) {
+                      nextCanonical = val.trim().toLowerCase();
+                    }
+                    if (nextCanonical !== loadedHeadersServerUrlRef.current) {
+                      loadedHeadersServerUrlRef.current = null;
+                      setCustomHeaderEntries([]);
+                      setCustomHeaderInvalidIndices([]);
+                      setCustomHeadersError(null);
+                    }
+                  }
                 }}
                 autoCapitalize="none"
                 autoCorrect={false}
@@ -652,6 +716,41 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                 )}
               </>
             )}
+
+            <View style={{ marginTop: 10 }}>
+              <TouchableOpacity
+                testID="login-toggle-custom-headers-btn"
+                accessibilityRole="button"
+                style={styles.totpToggleRow}
+                onPress={() => setShowCustomHeaders((prev) => !prev)}
+                disabled={loading}
+              >
+                <Text style={[styles.inlineLink, { color: theme.colors.accent }]}>
+                  {(() => {
+                    const count = Object.keys(sanitizeCustomHeaders(customHeaderEntries)).length;
+                    return count > 0
+                      ? t('customHeaders.toggleWithCount', { count })
+                      : t('customHeaders.toggle');
+                  })()}
+                </Text>
+              </TouchableOpacity>
+
+              {showCustomHeaders && (
+                <CustomHeadersEditor
+                  entries={customHeaderEntries}
+                  onChange={(next) => {
+                    setCustomHeadersTouched(true);
+                    setCustomHeaderEntries(next);
+                    setCustomHeaderInvalidIndices([]);
+                    setCustomHeadersError(null);
+                  }}
+                  disabled={loading}
+                  invalidIndices={customHeaderInvalidIndices}
+                  errorMessage={customHeadersError}
+                  testIDPrefix="login-custom-headers"
+                />
+              )}
+            </View>
 
             {showMigrationChoice && localStats && (
               <View

@@ -642,4 +642,20 @@ export const es: Record<TranslationKey, string> = {
   'widget.openToLoad': 'Toca para abrir Guanaco',
   'widget.overduePrefix': 'Vencida',
   'widget.configTitle': 'Elegir lista para el widget',
+
+  // Custom HTTP Headers (Reverse Proxy Auth)
+  'customHeaders.toggle': 'Proxy inverso / cabeceras HTTP personalizadas',
+  'customHeaders.toggleWithCount': 'Proxy inverso / cabeceras HTTP personalizadas ({{count}})',
+  'customHeaders.hint': 'Se envían en cada petición a tu servidor Vikunja (p. ej. Pangolin o Cloudflare Access). Se guardan cifradas en el dispositivo.',
+  'customHeaders.namePlaceholder': 'Nombre de cabecera',
+  'customHeaders.valuePlaceholder': 'Valor',
+  'customHeaders.addRow': '+ Añadir cabecera',
+  'customHeaders.removeA11y': 'Eliminar cabecera',
+  'customHeaders.revealA11y': 'Mostrar valores de cabeceras',
+  'customHeaders.hideA11y': 'Ocultar valores de cabeceras',
+  'customHeaders.saveBtn': 'Guardar cabeceras',
+  'customHeaders.savedNotice': 'Cabeceras guardadas.',
+  'customHeaders.invalidError': 'Corrige las cabeceras marcadas: introduce nombre y valor (solo ASCII imprimible; no se permiten cabeceras reservadas como Authorization o Cookie).',
+  'customHeaders.tooLargeError': 'Las cabeceras superan el límite de almacenamiento seguro.',
+  'customHeaders.saveError': 'No se pudieron guardar las cabeceras de forma segura en este dispositivo.',
 };

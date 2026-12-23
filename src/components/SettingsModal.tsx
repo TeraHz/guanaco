@@ -41,7 +41,15 @@ import {
   authenticateWithBiometrics,
   authenticateWithDeviceCredentials,
   getStoredAuth,
+  getStoredCustomHeaders,
 } from '../utils/biometrics';
+import {
+  CustomHeaderEntry,
+  customHeadersToEntries,
+  sanitizeCustomHeaders,
+  validateCustomHeaderEntries,
+} from '../utils/customHeaders';
+import { CustomHeadersEditor } from './CustomHeadersEditor';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as aiCoreModule from '../utils/aiCore';
 import { APP_VERSION, APP_NAME, versionFromCode } from '../constants/version';
@@ -98,6 +106,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     syncStatus,
     pendingSyncCount,
     syncFailures = EMPTY_SYNC_FAILURES,
+    updateCustomHeaders,
   } = useTaskStore(
     useShallow((s) => {
       const ext = s as typeof s & { syncFailures?: SyncFailureRecord[] };
@@ -128,6 +137,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         syncStatus: s.syncStatus,
         pendingSyncCount: s.pendingSyncCount,
         syncFailures: ext.syncFailures ?? EMPTY_SYNC_FAILURES,
+        updateCustomHeaders: s.updateCustomHeaders,
       };
     })
   );
@@ -150,6 +160,30 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const [backupNotice, setBackupNotice] = useState<string | null>(null);
   const [backupError, setBackupError] = useState<string | null>(null);
+  const [showCustomHeadersSection, setShowCustomHeadersSection] = useState(false);
+  const [customHeaderEntries, setCustomHeaderEntries] = useState<CustomHeaderEntry[]>([]);
+  const [customHeaderInvalidIndices, setCustomHeaderInvalidIndices] = useState<number[]>([]);
+  const [customHeadersError, setCustomHeadersError] = useState<string | null>(null);
+  const [isSavingCustomHeaders, setIsSavingCustomHeaders] = useState(false);
+  const [customHeadersSavedNotice, setCustomHeadersSavedNotice] = useState(false);
+
+  useEffect(() => {
+    if (!visible || isLocalMode) return;
+    let mounted = true;
+    getStoredCustomHeaders()
+      .then((hdrs) => {
+        if (mounted) {
+          setCustomHeaderEntries(customHeadersToEntries(hdrs));
+          setCustomHeaderInvalidIndices([]);
+          setCustomHeadersError(null);
+          setCustomHeadersSavedNotice(false);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      mounted = false;
+    };
+  }, [visible, isLocalMode]);
   const [showImportPanel, setShowImportPanel] = useState(false);
   const [importMode, setImportMode] = useState<'merge' | 'replace'>('merge');
   const [importJsonText, setImportJsonText] = useState('');
@@ -742,6 +776,112 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     >
                       {displayUsername ? `@${displayUsername}` : t('settings.connected')}
                     </Text>
+                  </View>
+
+                  <View
+                    style={[
+                      styles.settingBlock,
+                      {
+                        borderTopColor: theme.colors.cardBorder,
+                        borderTopWidth: StyleSheet.hairlineWidth,
+                        paddingTop: 12,
+                        marginTop: 8,
+                      },
+                    ]}
+                  >
+                    <TouchableOpacity
+                      testID="settings-toggle-custom-headers-btn"
+                      accessibilityRole="button"
+                      onPress={() => setShowCustomHeadersSection((prev) => !prev)}
+                    >
+                      <Text style={[styles.settingTitle, { color: theme.colors.accent }]}>
+                        {(() => {
+                          const count = Object.keys(sanitizeCustomHeaders(customHeaderEntries)).length;
+                          return count > 0
+                            ? t('customHeaders.toggleWithCount', { count })
+                            : t('customHeaders.toggle');
+                        })()}
+                      </Text>
+                    </TouchableOpacity>
+                    {showCustomHeadersSection && (
+                      <View style={{ marginTop: 6 }}>
+                        <CustomHeadersEditor
+                          entries={customHeaderEntries}
+                          onChange={(next) => {
+                            setCustomHeaderEntries(next);
+                            setCustomHeaderInvalidIndices([]);
+                            setCustomHeadersError(null);
+                            setCustomHeadersSavedNotice(false);
+                          }}
+                          disabled={isSavingCustomHeaders}
+                          invalidIndices={customHeaderInvalidIndices}
+                          errorMessage={customHeadersError}
+                          testIDPrefix="settings-custom-headers"
+                        />
+                        <TouchableOpacity
+                          testID="settings-save-custom-headers-btn"
+                          accessibilityRole="button"
+                          disabled={isSavingCustomHeaders}
+                          onPress={async () => {
+                            if (isSavingCustomHeaders) return;
+                            const validation = validateCustomHeaderEntries(customHeaderEntries);
+                            if (!validation.valid) {
+                              setCustomHeaderInvalidIndices(validation.invalidIndices);
+                              setCustomHeadersError(
+                                validation.errorCode === 'too_large'
+                                  ? t('customHeaders.tooLargeError')
+                                  : t('customHeaders.invalidError')
+                              );
+                              setCustomHeadersSavedNotice(false);
+                              safeHaptics.notification(Haptics.NotificationFeedbackType.Error);
+                              return;
+                            }
+                            setIsSavingCustomHeaders(true);
+                            setCustomHeaderInvalidIndices([]);
+                            setCustomHeadersError(null);
+                            try {
+                              const saved = await updateCustomHeaders?.(validation.sanitized);
+                              if (!isMountedRef.current) return;
+                              if (saved) {
+                                setCustomHeaderEntries(customHeadersToEntries(saved));
+                              }
+                              setCustomHeadersSavedNotice(true);
+                              safeHaptics.notification(Haptics.NotificationFeedbackType.Success);
+                            } catch (_) {
+                              if (!isMountedRef.current) return;
+                              setCustomHeadersError(t('customHeaders.saveError'));
+                              setCustomHeadersSavedNotice(false);
+                              safeHaptics.notification(Haptics.NotificationFeedbackType.Error);
+                            } finally {
+                              if (isMountedRef.current) {
+                                setIsSavingCustomHeaders(false);
+                              }
+                            }
+                          }}
+                          style={{
+                            marginTop: 10,
+                            alignSelf: 'flex-start',
+                            backgroundColor: theme.colors.accent,
+                            opacity: isSavingCustomHeaders ? 0.6 : 1,
+                            paddingHorizontal: 14,
+                            paddingVertical: 8,
+                            borderRadius: 8,
+                          }}
+                        >
+                          <Text style={{ color: '#FFFFFF', fontWeight: '600', fontSize: 13 }}>
+                            {t('customHeaders.saveBtn')}
+                          </Text>
+                        </TouchableOpacity>
+                        {customHeadersSavedNotice && (
+                          <Text
+                            testID="settings-custom-headers-saved"
+                            style={{ color: theme.colors.success, fontSize: 12, marginTop: 6 }}
+                          >
+                            {t('customHeaders.savedNotice')}
+                          </Text>
+                        )}
+                      </View>
+                    )}
                   </View>
                 </>
               )}

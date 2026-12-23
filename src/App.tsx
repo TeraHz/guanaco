@@ -9,6 +9,8 @@ import {
   useWindowDimensions,
   Image,
   Alert,
+  NativeModules,
+  NativeEventEmitter,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
@@ -31,6 +33,8 @@ import { LoginScreen, LoginConnectOptions } from './screens/LoginScreen';
 import { ProjectTasksScreen } from './screens/ProjectTasksScreen';
 import { ProjectDrawer } from './screens/ProjectDrawer';
 import { VikunjaClient, parseAndValidateServerUrl } from './api/client';
+import { sanitizeCustomHeaders } from './utils/customHeaders';
+import { parseSharedTextToTaskDraft } from './utils/shareIntent';
 import { User } from './types/vikunja';
 import { useAppTheme } from './utils/theme';
 import { hexToRgba } from './utils/colors';
@@ -38,6 +42,8 @@ import {
   getStoredAuth,
   setStoredAuth,
   setStoredRefreshToken,
+  getStoredCustomHeaders,
+  setStoredCustomHeaders,
   clearStoredAuth,
   clearStoredCredentialsOnly,
   clearNativeCookies,
@@ -209,12 +215,27 @@ export default function App() {
   }, []);
 
   const [widgetSignalSeq, setWidgetSignalSeq] = useState(0);
+  const [shareSignalSeq, setShareSignalSeq] = useState(0);
 
   useEffect(() => {
     if (Platform.OS !== 'android') return;
-    return subscribeToAndroidWidgetEvents(() => {
+    const unsubWidget = subscribeToAndroidWidgetEvents(() => {
       setWidgetSignalSeq((s) => s + 1);
     });
+    let shareSub: { remove?: () => void } | null = null;
+    try {
+      const mod = NativeModules?.GuanacoWidgets;
+      if (mod) {
+        const emitter = new NativeEventEmitter(mod);
+        shareSub = emitter.addListener('onGuanacoShareIntentPending', () => {
+          setShareSignalSeq((s) => s + 1);
+        });
+      }
+    } catch (_) {}
+    return () => {
+      unsubWidget?.();
+      shareSub?.remove?.();
+    };
   }, []);
 
   // Keep Android home-screen widgets synchronized with live tasks, lists, theme, and language
@@ -385,6 +406,61 @@ export default function App() {
       cancelled = true;
     };
   }, [hasClient, isAuthenticated, isLocalMode, isLocked, widgetSignalSeq]);
+
+  // Drain pending Android ACTION_SEND share intent safely ONLY once unlocked & authenticated
+  useEffect(() => {
+    if (Platform.OS !== 'android') return;
+    const isBgPastLockGraceNow = Boolean(
+      backgroundedAtRef.current !== null &&
+        Date.now() - backgroundedAtRef.current >= BIOMETRIC_LOCK_GRACE_MS &&
+        getCachedBiometricEnabled() &&
+        !isSystemFileDialogRecentlyActive()
+    );
+    if (
+      !isAuthenticated ||
+      isLocked ||
+      isLockedRef.current ||
+      isBgPastLockGraceNow ||
+      (!hasClient && !isLocalMode)
+    ) {
+      return;
+    }
+
+    const peekFn =
+      NativeModules?.GuanacoWidgets?.peekPendingShareIntent ??
+      NativeModules?.GuanacoWidgets?.consumePendingShareIntent;
+    const clearFn = NativeModules?.GuanacoWidgets?.clearPendingShareIntent;
+    if (typeof peekFn !== 'function') return;
+
+    let cancelled = false;
+    Promise.resolve(peekFn())
+      .then((raw: { subject?: string | null; text?: string | null } | null) => {
+        if (
+          cancelled ||
+          !raw ||
+          isLockedRef.current ||
+          !isAuthenticatedRef.current
+        ) {
+          return;
+        }
+        const draft = parseSharedTextToTaskDraft(raw.subject, raw.text);
+        if (typeof clearFn === 'function') {
+          Promise.resolve(clearFn()).catch(() => {});
+        }
+        if (!draft) return;
+        setIsDrawerOpen(false);
+        if (!isConnectingRef.current) {
+          setShowReauthLogin(false);
+          setShowConnectServerFromLocal(false);
+        }
+        useTaskStore.getState().setPendingSharedDraft(draft);
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [hasClient, isAuthenticated, isLocalMode, isLocked, shareSignalSeq]);
 
   useEffect(() => {
     initNotifications().catch(() => {});
@@ -904,6 +980,7 @@ export default function App() {
 
           if (!isLockedRef.current) {
             setWidgetSignalSeq((s) => s + 1);
+            setShareSignalSeq((s) => s + 1);
             refreshForegroundState();
             useUpdateStore.getState().checkForUpdate().catch(() => {});
             startPolling();
@@ -1120,11 +1197,29 @@ export default function App() {
       let authUser: User | null = null;
       let passwordAuthClient: VikunjaClient | null = null;
 
+      // Never carry over stored proxy headers to a different server!
+      let effectiveCustomHeaders = {};
+      if (options?.customHeaders !== undefined) {
+        effectiveCustomHeaders = sanitizeCustomHeaders(options.customHeaders);
+      } else {
+        const prevAuthForHeaders = await getStoredAuth();
+        let prevCanonicalForHeaders: string | null = null;
+        if (prevAuthForHeaders.serverUrl) {
+          try {
+            prevCanonicalForHeaders = parseAndValidateServerUrl(prevAuthForHeaders.serverUrl).serverUrl;
+          } catch (_) {}
+        }
+        if (prevCanonicalForHeaders && prevCanonicalForHeaders === normalizedUrl) {
+          effectiveCustomHeaders = await getStoredCustomHeaders();
+        }
+      }
+
       if (isTokenAuth) {
         const candidateToken = secret.trim();
         const tempClient = new VikunjaClient({
           baseUrl: normalizedUrl,
           token: candidateToken,
+          customHeaders: effectiveCustomHeaders,
         });
         const caps = await tempClient.probeServerCapabilities().catch(() => null);
         if (caps) {
@@ -1153,7 +1248,10 @@ export default function App() {
           resolvedUsername = user.username;
         }
       } else {
-        const tempClient = new VikunjaClient({ baseUrl: normalizedUrl });
+        const tempClient = new VikunjaClient({
+          baseUrl: normalizedUrl,
+          customHeaders: effectiveCustomHeaders,
+        });
         passwordAuthClient = tempClient;
         const caps = await tempClient.probeServerCapabilities().catch(() => null);
         if (caps) {
@@ -1201,7 +1299,8 @@ export default function App() {
           await setStoredAuth(activeToken, normalizedUrl, resolvedUsername || undefined, {
             refreshToken: activeRefreshToken,
           });
-          await initialize(normalizedUrl, activeToken, activeRefreshToken);
+          await setStoredCustomHeaders(effectiveCustomHeaders).catch(() => {});
+          await initialize(normalizedUrl, activeToken, activeRefreshToken, effectiveCustomHeaders);
           if (authUser && authUser.username) {
             useTaskStore.setState({ currentUser: authUser });
           }
@@ -1216,6 +1315,7 @@ export default function App() {
             baseUrl: normalizedUrl,
             token: activeToken,
             refreshToken: activeRefreshToken,
+            customHeaders: effectiveCustomHeaders,
             apiVersion: cachedCaps?.apiVersion,
             serverVersion: cachedCaps?.serverVersion,
             onRefreshTokenUpdated: async (nextRt) => {
@@ -1254,8 +1354,9 @@ export default function App() {
           await setStoredAuth(activeToken, normalizedUrl, resolvedUsername || undefined, {
             refreshToken: finalRefreshToken,
           });
+          await setStoredCustomHeaders(effectiveCustomHeaders).catch(() => {});
 
-          await initialize(normalizedUrl, activeToken, finalRefreshToken);
+          await initialize(normalizedUrl, activeToken, finalRefreshToken, effectiveCustomHeaders);
           if (authUser && authUser.username) {
             useTaskStore.setState({ currentUser: authUser });
           }
@@ -1466,8 +1567,9 @@ export default function App() {
         await setStoredAuth(activeToken, normalizedUrl, resolvedUsername || undefined, {
           refreshToken: activeRefreshToken,
         });
+        await setStoredCustomHeaders(effectiveCustomHeaders).catch(() => {});
 
-        await initialize(normalizedUrl, activeToken, activeRefreshToken);
+        await initialize(normalizedUrl, activeToken, activeRefreshToken, effectiveCustomHeaders);
         if (authUser && authUser.username) {
           useTaskStore.setState({ currentUser: authUser });
         }
@@ -1505,13 +1607,20 @@ export default function App() {
       pendingStoredSession?.serverUrl &&
       !isPersonalApiToken(pendingStoredSession.token)
     ) {
+      const lockedCustomHeaders = await getStoredCustomHeaders();
       serverLogoutPromise = new VikunjaClient({
         baseUrl: pendingStoredSession.serverUrl,
         token: pendingStoredSession.token,
         refreshToken: pendingStoredSession.refreshToken,
+        customHeaders: lockedCustomHeaders,
       }).logoutServer();
     }
 
+    if (Platform.OS === 'android') {
+      try {
+        NativeModules?.GuanacoWidgets?.clearPendingShareIntent?.();
+      } catch (_) {}
+    }
     const clearCredsPromise = clearStoredCredentialsOnly();
     const clearPromise = useTaskStore.getState().clearSession();
     setWebUnsyncedSwitchPrompt((prev) => {

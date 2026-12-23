@@ -47,6 +47,7 @@ interface TaskDetailModalProps {
   onDeleteSubtask?: (parentTaskId: number, subtaskId: number) => void;
   onSelectSubtask?: (subtask: Task) => void;
   onDuplicateTask?: (taskId: number) => void;
+  initialDraft?: { title: string; description: string } | null;
 }
 
 const PROGRESS_PRESETS = [0, 25, 50, 75, 100];
@@ -147,6 +148,7 @@ export const TaskDetailModal: React.FC<TaskDetailModalProps> = ({
   onDeleteSubtask,
   onSelectSubtask,
   onDuplicateTask,
+  initialDraft,
 }) => {
   const theme = useAppTheme();
   const { t } = useTranslation();
@@ -193,6 +195,7 @@ export const TaskDetailModal: React.FC<TaskDetailModalProps> = ({
   const initialSnapshotRef = useRef<TaskFormSnapshot | null>(null);
   const titleInputRef = useRef<TextInput>(null);
   const initializedRef = useRef<number | 'create' | null>(null);
+  const lastAppliedDraftRef = useRef<{ title: string; description: string } | null>(null);
 
   useEffect(() => {
     if (visible && !task && !isReadOnly) {
@@ -206,6 +209,7 @@ export const TaskDetailModal: React.FC<TaskDetailModalProps> = ({
   useEffect(() => {
     if (!visible) {
       initializedRef.current = null;
+      lastAppliedDraftRef.current = null;
       initialSnapshotRef.current = null;
       setShowWebDiscardConfirm(false);
       return;
@@ -286,16 +290,22 @@ export const TaskDetailModal: React.FC<TaskDetailModalProps> = ({
         setShowWebDeleteConfirm(false);
         setShowWebDiscardConfirm(false);
       }
-    } else if (initializedRef.current !== 'create') {
+    } else if (
+      initializedRef.current !== 'create' ||
+      (initialDraft && initialDraft !== lastAppliedDraftRef.current)
+    ) {
       initializedRef.current = 'create';
+      lastAppliedDraftRef.current = initialDraft ?? null;
       rawOriginalDescriptionRef.current = undefined;
       const fallbackPid =
         (defaultProjectId && defaultProjectId > 0 ? defaultProjectId : undefined) ||
         availableProjects[0]?.id ||
         0;
+      const draftTitle = initialDraft?.title || '';
+      const draftDesc = initialDraft?.description || '';
       initialSnapshotRef.current = {
-        title: '',
-        description: '',
+        title: draftTitle,
+        description: draftDesc,
         done: false,
         priority: 0,
         percentDone: 0,
@@ -310,9 +320,9 @@ export const TaskDetailModal: React.FC<TaskDetailModalProps> = ({
         assigneesSig: '',
         projectId: fallbackPid,
       };
-      setTitle('');
-      setDescription('');
-      setIsDescriptionDirty(false);
+      setTitle(draftTitle);
+      setDescription(draftDesc);
+      setIsDescriptionDirty(Boolean(draftDesc));
       setDone(false);
       setPriority(0);
       setPercentDone(0);
@@ -334,8 +344,23 @@ export const TaskDetailModal: React.FC<TaskDetailModalProps> = ({
       setValidationError(null);
       setShowWebDeleteConfirm(false);
       setShowWebDiscardConfirm(false);
+    } else if (
+      initializedRef.current === 'create' &&
+      projectId === 0 &&
+      ((defaultProjectId && defaultProjectId > 0) || availableProjects.length > 0)
+    ) {
+      const hydratedPid =
+        (defaultProjectId && defaultProjectId > 0 ? defaultProjectId : undefined) ||
+        availableProjects[0]?.id ||
+        0;
+      if (hydratedPid > 0) {
+        setProjectId(hydratedPid);
+        if (initialSnapshotRef.current) {
+          initialSnapshotRef.current.projectId = hydratedPid;
+        }
+      }
     }
-  }, [task?.id, visible, defaultProjectId, availableProjects]);
+  }, [task?.id, visible, defaultProjectId, availableProjects, initialDraft]);
 
   const hasUnsavedChanges = (): boolean => {
     if (isReadOnly) return false;

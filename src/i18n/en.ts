@@ -635,6 +635,22 @@ export const en = {
   'widget.openToLoad': 'Tap to open Guanaco',
   'widget.overduePrefix': 'Overdue',
   'widget.configTitle': 'Choose List for Widget',
+
+  // Custom HTTP Headers (Reverse Proxy Auth)
+  'customHeaders.toggle': 'Reverse proxy / custom HTTP headers',
+  'customHeaders.toggleWithCount': 'Reverse proxy / custom HTTP headers ({{count}})',
+  'customHeaders.hint': 'Sent with every request to your Vikunja server (e.g. Pangolin or Cloudflare Access tokens). Stored encrypted on device.',
+  'customHeaders.namePlaceholder': 'Header name',
+  'customHeaders.valuePlaceholder': 'Header value',
+  'customHeaders.addRow': '+ Add custom header',
+  'customHeaders.removeA11y': 'Remove header',
+  'customHeaders.revealA11y': 'Show custom header values',
+  'customHeaders.hideA11y': 'Hide custom header values',
+  'customHeaders.saveBtn': 'Save Headers',
+  'customHeaders.savedNotice': 'Custom headers saved.',
+  'customHeaders.invalidError': 'Fix highlighted headers: enter both name and value (printable ASCII only; reserved headers like Authorization and Cookie are not allowed).',
+  'customHeaders.tooLargeError': 'Custom headers exceed the secure storage size limit. Remove unused headers or shorten values.',
+  'customHeaders.saveError': 'Could not save custom headers securely on this device.',
 } as const;
 
 export type TranslationKey = keyof typeof en;

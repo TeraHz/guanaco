@@ -40,8 +40,10 @@ Use the tabs at the top of the sign-in screen to pick how you want to log in:
 - **Password (+ Two-Factor Code):** Enter your username and password, plus your 6-digit authenticator code if two-factor authentication is enabled on your account. Your password is used only to start your session and is never stored on your phone.
 - **API Token:** Useful if you sign in to Vikunja through single sign-on (OIDC/SSO) or passkeys, or if you prefer limited-access tokens. In Vikunja Web, open **Settings → API Tokens**, create a token with read/write access to **Tasks**, **Projects**, **Labels**, and **Users**, and paste it into Guanaco.
 
-### Private Home Servers & Custom Certificates
+### Private Home Servers, Reverse Proxies & Custom Certificates
 - **Custom HTTPS Certificates (Android):** If your home server uses its own internal certificate authority (such as Caddy, `mkcert`, or a home router CA), install that root certificate in Android under **Settings → Security & privacy → More security settings → Encryption & credentials → Install a certificate → CA certificate**. Guanaco automatically trusts certificates installed there.
+- **Reverse Proxy / Custom HTTP Headers (Pangolin, Cloudflare Access, etc.):** Expand **Reverse proxy / custom HTTP headers** on the sign-in screen (or under **Settings** after connecting) to attach custom headers—such as Pangolin (`P-Access-Token-Id`, `P-Access-Token`) or Cloudflare Access (`CF-Access-Client-Id`, `CF-Access-Client-Secret`)—to every API request. Header values are stored encrypted on your device.
+- **Auto-Updates via Obtainium (Android):** To track signed GitHub Release APKs directly without Google Play, add `https://github.com/TeraHz/guanaco` in [Obtainium](https://obtainium.imranr.dev/).
 - **Local Network HTTP:** Guanaco uses encrypted `https://` by default. If you connect to a local server over `http://` (for example over your home Wi-Fi or VPN), Guanaco will ask you to confirm before connecting without encryption.
 
 ### Biometric App Lock
@@ -169,6 +171,6 @@ If you ever want to reset your device's local copy to match the server, open **S
 
 ## 8. Troubleshooting
 
-- **Certificate error when connecting on Android:** If your home server uses a self-signed or private certificate authority, install your root CA certificate in Android's **CA certificate** settings (see [Private Home Servers & Custom Certificates](#private-home-servers--custom-certificates)).
+- **Certificate error when connecting on Android:** If your home server uses a self-signed or private certificate authority, install your root CA certificate in Android's **CA certificate** settings (see [Private Home Servers & Custom Certificates](#private-home-servers-reverse-proxies--custom-certificates)).
 - **My Vikunja account logs in with SSO / OIDC / Passkeys:** Create a Personal API Token in Vikunja Web (**Settings → API Tokens**) and log in using the **API Token** tab in Guanaco.
 - **Reminders aren't showing up:** Check that notifications are allowed for Guanaco in your phone's system settings, and make sure the task has a future due date set.

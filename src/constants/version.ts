@@ -1,5 +1,5 @@
-export const APP_VERSION = '1.7.0';
-export const APP_BUILD_NUMBER = 10700;
+export const APP_VERSION = '1.7.1';
+export const APP_BUILD_NUMBER = 10701;
 export const APP_NAME = 'Guanaco';
 /**
  * Decodes an encoded Mmmpp Android versionCode (major * 10000 + minor * 100 + patch, >= 10000)

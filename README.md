@@ -97,6 +97,16 @@ Read the full [Privacy Policy](PRIVACY_POLICY.md).
 
 ---
 
+## Installing & Auto-Updating with Obtainium (Android)
+
+If you prefer direct signed APKs outside Google Play, [Obtainium](https://obtainium.imranr.dev/) can install and auto-update Guanaco directly from GitHub Releases:
+
+1. Open Obtainium and tap **Add App**.
+2. Paste `https://github.com/TeraHz/guanaco` as the **App Source URL**.
+3. Tap **Add** — Obtainium automatically tracks the signed universal `guanaco-v*-android.apk` releases.
+
+---
+
 ## Building from Source
 
 <details>

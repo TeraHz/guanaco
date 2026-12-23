@@ -639,4 +639,20 @@ export const bg: Record<TranslationKey, string> = {
   'widget.openToLoad': 'Докоснете за отваряне на Guanaco',
   'widget.overduePrefix': 'Просрочена',
   'widget.configTitle': 'Изберете списък за джаджата',
+
+  // Custom HTTP Headers (Reverse Proxy Auth)
+  'customHeaders.toggle': 'Обратен прокси / персонални HTTP хедъри',
+  'customHeaders.toggleWithCount': 'Обратен прокси / персонални HTTP хедъри ({{count}})',
+  'customHeaders.hint': 'Изпращат се с всяка заявка към вашия сървър Vikunja (напр. Pangolin или Cloudflare Access). Съхраняват се криптирано.',
+  'customHeaders.namePlaceholder': 'Име на хедър',
+  'customHeaders.valuePlaceholder': 'Стойност',
+  'customHeaders.addRow': '+ Добави хедър',
+  'customHeaders.removeA11y': 'Премахни хедър',
+  'customHeaders.revealA11y': 'Покажи стойностите на хедърите',
+  'customHeaders.hideA11y': 'Скрий стойностите на хедърите',
+  'customHeaders.saveBtn': 'Запази хедърите',
+  'customHeaders.savedNotice': 'Персоналните хедъри са запазени.',
+  'customHeaders.invalidError': 'Поправете маркираните хедъри: въведете име и стойност (само ASCII символи; резервирани хедъри като Authorization и Cookie не са позволени).',
+  'customHeaders.tooLargeError': 'Персоналните хедъри надвишават лимита за защитено съхранение.',
+  'customHeaders.saveError': 'Неуспешно запазване на персоналните хедъри на устройството.',
 };

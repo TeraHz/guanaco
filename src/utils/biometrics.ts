@@ -3,11 +3,14 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as LocalAuthentication from 'expo-local-authentication';
 import * as SecureStore from 'expo-secure-store';
 import { t } from '../i18n';
+import { CustomHeadersMap, sanitizeCustomHeaders } from './customHeaders';
 
 export const STORAGE_KEY_AUTH_TOKEN = '@vikunja_auth_token';
 export const SECURE_KEY_AUTH_TOKEN = 'vikunja_auth_token';
 export const STORAGE_KEY_REFRESH_TOKEN = '@vikunja_refresh_token';
 export const SECURE_KEY_REFRESH_TOKEN = 'vikunja_refresh_token';
+export const SECURE_KEY_CUSTOM_HEADERS = 'vikunja_custom_headers';
+export const STORAGE_KEY_CUSTOM_HEADERS = '@vikunja_custom_headers';
 export const SECURE_KEY_USERNAME = 'vikunja_auth_username';
 /** Legacy key — NEVER written; actively purged on read, write, and logout. */
 export const SECURE_KEY_PASSWORD = 'vikunja_auth_password';
@@ -694,14 +697,96 @@ export async function clearNativeCookies(): Promise<void> {
   } catch (_) {}
 }
 
+let customHeadersGeneration = 0;
+let customHeadersClearedPending = false;
+
+/**
+ * Reads persisted per-server custom HTTP headers (e.g. Pangolin / Cloudflare Access proxy tokens)
+ * from hardware-backed SecureStore on Native, falling back to AsyncStorage when unavailable.
+ */
+export async function getStoredCustomHeaders(): Promise<CustomHeadersMap> {
+  if (customHeadersClearedPending) {
+    return {};
+  }
+  const gen = customHeadersGeneration;
+  try {
+    const secureAvailable = await isSecureStoreAvailable();
+    if (gen !== customHeadersGeneration || customHeadersClearedPending) return {};
+    let raw: string | null = null;
+    if (secureAvailable) {
+      raw = await SecureStore.getItemAsync(SECURE_KEY_CUSTOM_HEADERS);
+      if (gen !== customHeadersGeneration || customHeadersClearedPending) return {};
+      if (!raw) {
+        const legacy = await AsyncStorage.getItem(STORAGE_KEY_CUSTOM_HEADERS);
+        if (gen !== customHeadersGeneration || customHeadersClearedPending) return {};
+        if (legacy) {
+          raw = legacy;
+          try {
+            await setSecureItem(SECURE_KEY_CUSTOM_HEADERS, legacy);
+            await AsyncStorage.removeItem(STORAGE_KEY_CUSTOM_HEADERS);
+          } catch (_) {}
+        }
+      }
+    } else {
+      raw = await AsyncStorage.getItem(STORAGE_KEY_CUSTOM_HEADERS);
+      if (gen !== customHeadersGeneration || customHeadersClearedPending) return {};
+    }
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return sanitizeCustomHeaders(parsed);
+  } catch (_) {
+    return {};
+  }
+}
+
+/**
+ * Persists or clears custom HTTP headers securely. Throws if storage fails on non-empty writes
+ * so callers never falsely confirm "Saved".
+ */
+export async function setStoredCustomHeaders(
+  headers?: CustomHeadersMap | null
+): Promise<CustomHeadersMap> {
+  const sanitized = sanitizeCustomHeaders(headers);
+  const hasAny = Object.keys(sanitized).length > 0;
+  customHeadersGeneration += 1;
+  customHeadersClearedPending = !hasAny;
+
+  const serialized = JSON.stringify(sanitized);
+  const secureAvailable = await isSecureStoreAvailable();
+  if (secureAvailable) {
+    if (hasAny) {
+      await setSecureItem(SECURE_KEY_CUSTOM_HEADERS, serialized);
+    } else {
+      try {
+        await SecureStore.deleteItemAsync(SECURE_KEY_CUSTOM_HEADERS);
+      } catch (_) {}
+    }
+    try {
+      await AsyncStorage.removeItem(STORAGE_KEY_CUSTOM_HEADERS);
+    } catch (_) {}
+  } else {
+    if (hasAny) {
+      await AsyncStorage.setItem(STORAGE_KEY_CUSTOM_HEADERS, serialized);
+    } else {
+      try {
+        await AsyncStorage.removeItem(STORAGE_KEY_CUSTOM_HEADERS);
+      } catch (_) {}
+    }
+  }
+  return sanitized;
+}
+
 export async function clearStoredCredentialsOnly(): Promise<void> {
   cachedBiometricEnabled = false;
+  customHeadersGeneration += 1;
+  customHeadersClearedPending = true;
   syncNativeAppLockPrivacy(false);
   try {
     const secureAvailable = await isSecureStoreAvailable();
     await purgeLegacyPasswords(secureAvailable);
 
     if (secureAvailable) {
+      await SecureStore.deleteItemAsync(SECURE_KEY_CUSTOM_HEADERS);
       await SecureStore.deleteItemAsync(SECURE_KEY_AUTH_TOKEN);
       await SecureStore.deleteItemAsync(SECURE_KEY_REFRESH_TOKEN);
       await SecureStore.deleteItemAsync(SECURE_KEY_USERNAME);
@@ -709,6 +794,7 @@ export async function clearStoredCredentialsOnly(): Promise<void> {
     }
 
     await AsyncStorage.multiRemove([
+      STORAGE_KEY_CUSTOM_HEADERS,
       STORAGE_KEY_AUTH_TOKEN,
       STORAGE_KEY_REFRESH_TOKEN,
       LEGACY_STORAGE_KEY_PASSWORD,

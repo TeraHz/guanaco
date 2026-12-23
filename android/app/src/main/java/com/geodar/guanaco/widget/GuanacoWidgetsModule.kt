@@ -94,6 +94,74 @@ class GuanacoWidgetsModule(private val reactContext: ReactApplicationContext) :
         }
     }
 
+    @ReactMethod
+    fun peekPendingShareIntent(promise: Promise) {
+        try {
+            val pending = synchronized(shareLock) { pendingShareIntent }
+            if (pending == null) {
+                promise.resolve(null)
+                return
+            }
+            val map = Arguments.createMap().apply {
+                if (!pending.subject.isNullOrBlank()) {
+                    putString("subject", pending.subject)
+                } else {
+                    putNull("subject")
+                }
+                if (!pending.text.isNullOrBlank()) {
+                    putString("text", pending.text)
+                } else {
+                    putNull("text")
+                }
+            }
+            promise.resolve(map)
+        } catch (e: Exception) {
+            promise.reject("SHARE_INTENT_ERROR", e.message, e)
+        }
+    }
+
+    @ReactMethod
+    fun clearPendingShareIntent(promise: Promise) {
+        try {
+            synchronized(shareLock) {
+                pendingShareIntent = null
+            }
+            promise.resolve(true)
+        } catch (e: Exception) {
+            promise.reject("SHARE_INTENT_ERROR", e.message, e)
+        }
+    }
+
+    @ReactMethod
+    fun consumePendingShareIntent(promise: Promise) {
+        try {
+            val pending = synchronized(shareLock) {
+                val cur = pendingShareIntent
+                pendingShareIntent = null
+                cur
+            }
+            if (pending == null) {
+                promise.resolve(null)
+                return
+            }
+            val map = Arguments.createMap().apply {
+                if (!pending.subject.isNullOrBlank()) {
+                    putString("subject", pending.subject)
+                } else {
+                    putNull("subject")
+                }
+                if (!pending.text.isNullOrBlank()) {
+                    putString("text", pending.text)
+                } else {
+                    putNull("text")
+                }
+            }
+            promise.resolve(map)
+        } catch (e: Exception) {
+            promise.reject("SHARE_INTENT_ERROR", e.message, e)
+        }
+    }
+
     private fun emitPendingActionsSignal() {
         if (!reactContext.hasActiveReactInstance()) return
         try {
@@ -104,15 +172,40 @@ class GuanacoWidgetsModule(private val reactContext: ReactApplicationContext) :
         }
     }
 
+    private fun emitShareIntentSignal() {
+        if (!reactContext.hasActiveReactInstance()) return
+        try {
+            reactContext
+                .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
+                .emit(EVENT_SHARE_INTENT_PENDING, Arguments.createMap())
+        } catch (_: Exception) {
+        }
+    }
+
+    data class PendingShareIntent(val subject: String?, val text: String?)
+
     companion object {
         const val NAME = "GuanacoWidgets"
         const val EVENT_WIDGET_ACTIONS_PENDING = "onGuanacoWidgetActionsPending"
+        const val EVENT_SHARE_INTENT_PENDING = "onGuanacoShareIntentPending"
+
+        private val shareLock = Any()
+
+        @Volatile
+        private var pendingShareIntent: PendingShareIntent? = null
 
         @Volatile
         private var activeInstanceRef: WeakReference<GuanacoWidgetsModule>? = null
 
         fun notifyPendingActionsFromNative() {
             activeInstanceRef?.get()?.emitPendingActionsSignal()
+        }
+
+        fun stageShareIntent(subject: String?, text: String?) {
+            synchronized(shareLock) {
+                pendingShareIntent = PendingShareIntent(subject, text)
+            }
+            activeInstanceRef?.get()?.emitShareIntentSignal()
         }
     }
 }

@@ -28,6 +28,7 @@ class MainActivity : ReactActivity() {
     setTheme(R.style.AppTheme);
     super.onCreate(null)
     captureWidgetIntent(intent)
+    captureShareIntent(intent)
 
     val appLockEnabled = getSharedPreferences("guanaco_security", Context.MODE_PRIVATE)
       .getBoolean("app_lock_enabled", false)
@@ -77,6 +78,35 @@ class MainActivity : ReactActivity() {
     super.onNewIntent(intent)
     setIntent(intent)
     captureWidgetIntent(intent)
+    captureShareIntent(intent)
+  }
+
+  private fun safeTruncate(input: String?, maxLen: Int): String? {
+    if (input == null) return null
+    if (input.length <= maxLen) return input
+    var end = maxLen
+    if (end > 0 && Character.isHighSurrogate(input[end - 1])) {
+      end -= 1
+    }
+    return input.substring(0, end)
+  }
+
+  private fun captureShareIntent(incoming: Intent?) {
+    if (incoming == null) return
+    if ((incoming.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return
+    if (incoming.action != Intent.ACTION_SEND) return
+    val mimeType = incoming.type ?: return
+    if (!mimeType.startsWith("text/")) return
+
+    val subject = safeTruncate(incoming.getCharSequenceExtra(Intent.EXTRA_SUBJECT)?.toString(), 500)
+    val text = safeTruncate(incoming.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString(), 10000)
+
+    // Clear extras so activity recreation never replays the same share twice
+    incoming.removeExtra(Intent.EXTRA_SUBJECT)
+    incoming.removeExtra(Intent.EXTRA_TEXT)
+
+    if (subject.isNullOrBlank() && text.isNullOrBlank()) return
+    GuanacoWidgetsModule.stageShareIntent(subject, text)
   }
 
   private fun captureWidgetIntent(incoming: Intent?) {

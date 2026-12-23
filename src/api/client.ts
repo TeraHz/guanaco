@@ -21,6 +21,7 @@ import {
   User,
 } from '../types/vikunja';
 import { isPersonalApiToken } from '../utils/biometrics';
+import { CustomHeadersMap, sanitizeCustomHeaders } from '../utils/customHeaders';
 import { isZeroDate } from '../utils/dates';
 import { APP_NAME, APP_VERSION } from '../constants/version';
 import { t } from '../i18n';
@@ -98,6 +99,7 @@ export interface VikunjaClientConfig {
   baseUrl: string;
   token?: string;
   refreshToken?: string | null;
+  customHeaders?: CustomHeadersMap | null;
   apiVersion?: ApiVersion;
   serverVersion?: string | null;
   timeoutMs?: number;
@@ -790,6 +792,7 @@ export class VikunjaClient {
   private baseOrigin: ParsedHttpUrl;
   private token: string | null = null;
   private refreshToken: string | null = null;
+  private customHeaders: CustomHeadersMap = {};
   private timeoutMs: number;
   private sessionSignal?: AbortSignal;
   public onUnauthorized?: () => void;
@@ -821,6 +824,9 @@ export class VikunjaClient {
     }
     if (config.refreshToken) {
       this.refreshToken = config.refreshToken;
+    }
+    if (config.customHeaders) {
+      this.customHeaders = sanitizeCustomHeaders(config.customHeaders);
     }
     this.timeoutMs = config.timeoutMs ?? 15000;
     this.sessionSignal = config.sessionSignal;
@@ -937,6 +943,14 @@ export class VikunjaClient {
 
   public getToken(): string | null {
     return this.token;
+  }
+
+  public setCustomHeaders(headers?: CustomHeadersMap | null): void {
+    this.customHeaders = sanitizeCustomHeaders(headers);
+  }
+
+  public getCustomHeaders(): CustomHeadersMap {
+    return { ...this.customHeaders };
   }
 
   public setRefreshToken(refreshToken: string | null): void {
@@ -1121,6 +1135,7 @@ export class VikunjaClient {
         : undefined;
 
     const headers: Record<string, string> = {
+      ...this.customHeaders,
       Accept: 'application/json',
       ...(defaultUserAgent ? { 'User-Agent': defaultUserAgent } : {}),
       ...(hasBody ? { 'Content-Type': 'application/json' } : {}),
